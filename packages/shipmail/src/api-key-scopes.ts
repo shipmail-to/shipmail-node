@@ -6,6 +6,8 @@ export const API_KEY_SCOPES = [
   "automations:write",
   "booking_pages:read",
   "booking_pages:write",
+  "booking_settings:read",
+  "booking_settings:write",
   "calendar:read",
   "calendar:write",
   "customers:read",
@@ -53,6 +55,10 @@ export const API_KEY_SCOPE_DESCRIPTIONS: Readonly<Record<ApiKeyScope, string>> =
   "automations:write": "Create, update, and manually run assistant automations.",
   "booking_pages:read": "List and retrieve booking pages.",
   "booking_pages:write": "Create, update, and delete booking pages.",
+  "booking_settings:read":
+    "Read the organization's booking accent, corners, badge setting, and embed sites.",
+  "booking_settings:write":
+    "Change the organization's booking accent, corners, badge setting, and embed sites.",
   "calendar:read": "List and retrieve calendar events and open availability.",
   "calendar:write": "Create, update, and delete calendar events.",
   "customers:read": "List and retrieve customers, reply times, and customer fields.",

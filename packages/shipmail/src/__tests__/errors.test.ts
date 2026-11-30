@@ -345,6 +345,23 @@ describe("owner recovery fields", () => {
     });
   });
 
+  test("an error code reaches the error, and an older body leaves it undefined", () => {
+    const refused = mapErrorFromResponse(403, {
+      error: {
+        type: "authorization_error",
+        code: "external_send_requires_review",
+        message: "This API key holds email to outside addresses for review.",
+      },
+    });
+    expect(refused).toBeInstanceOf(AuthorizationError);
+    expect(refused.code).toBe("external_send_requires_review");
+
+    const older = mapErrorFromResponse(403, {
+      error: { type: "authorization_error", message: "Forbidden" },
+    });
+    expect(older.code).toBeUndefined();
+  });
+
   test("a reason this SDK does not know still passes through", () => {
     const err = mapErrorFromResponse(403, {
       error: { type: "quota_exceeded", message: "Limit.", reason: "future_reason" },

@@ -4,6 +4,7 @@ export type Domain = {
   readonly object: "domain";
   readonly id: string;
   readonly name: string;
+  readonly public_name: string | null;
   readonly status: DomainStatus;
   readonly managed_by: "external" | "shipmail";
   readonly dns_provider: string | null;
@@ -25,7 +26,8 @@ export type CreateDomainParams = {
 };
 
 export type UpdateDomainParams = {
-  readonly catch_all_mailbox_id: string | null;
+  readonly catch_all_mailbox_id?: string | null | undefined;
+  readonly public_name?: string | null | undefined;
 };
 
 export type ListDomainsParams = PaginationParams;

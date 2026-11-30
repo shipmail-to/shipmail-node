@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.6.11 (2026-11-30)
+
+
+### Features
+
+* **access:** Manage only for agencies
+* **api:** assign a conversation to a teammate from the API, SDKs, CLI and MCP
+* **api:** hold an API key's email to outside addresses for review
+* **api:** outreach loop, mailbox aliases API, auto-reply contacts and per-audience unsubscribes
+* **booking:** embeddable, themed booking pages; unread filter; attach by path
+* **booking:** let booking pages require booker email verification
+* **booking:** several lengths, weekly hours with overrides and caps, reminder and follow-up emails
+* **calendar:** search events on the web, in the API and in the Assistant
+* **forwarding:** skip bounces and automatic replies per destination
+* free email verifier page and a dry run for the subscribers batch
+* **inbox:** preview draft attachments, quote history and follow-ups in reply drafts
+* **inbox:** Send and archive (Shift+Cmd+Enter), across web, API, SDKs, CLI and MCP
+* **mailboxes:** forward from inbox rules; update the Outlook DMARC post
+* **mcp:** answer how-to questions from Shipmail docs with a link
+* **newsletter:** flows, a timeline editor for branching email paths
+* **newsletters:** audience defaults for Publish to, UTM tags and feed title link
+* **newsletters:** gentler list cleanup: keep checks, skip the last-chance email, tracking default per audience
+* **newsletters:** welcome branches on clicks, popup signup forms, pacing per provider
+
+
+### Bug Fixes
+
+* **api:** booking branding API, reply attachments, staged content types
+* **api:** make outage retry guidance safe for writes
+* **calendar:** let a repeat end, and refuse a repeating event that outlasts its repeat
+* per-audience consent on resubscribe, unsubscribe scope, German out-of-office, DPA update
+
 ## 0.6.10 (2026-11-10)
 
 

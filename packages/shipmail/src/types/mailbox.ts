@@ -1,6 +1,6 @@
 import type { EmailRecipientInput, PaginationParams } from "./common.js";
 import type { ReplyTarget } from "./customer.js";
-import type { Message } from "./message.js";
+import type { Message, SendArchiveStatus } from "./message.js";
 
 export type AutoReply = {
   readonly enabled: boolean;
@@ -16,7 +16,10 @@ export type Mailbox = {
   readonly object: "mailbox";
   readonly id: string;
   readonly domain_id: string;
+  /** The part before the @. */
   readonly address: string;
+  /** The full address, such as hello@example.com. */
+  readonly email: string;
   readonly display_name: string | null;
   readonly suspended_at: string | null;
   readonly suspension_reasons: readonly MailboxSuspensionReason[];
@@ -221,6 +224,18 @@ export type InboxMessage = {
   readonly category: InboxMessageCategory | null;
   /** The day an out-of-office sender says they are back, as `YYYY-MM-DD`. `null` otherwise. */
   readonly out_of_office_until: string | null;
+  /**
+   * For `out_of_office` and `auto_reply` mail, up to 5 addresses the reply names, such as a
+   * colleague to contact instead. Leaves out the sender, the receiving mailbox and your own
+   * domains. `null` for any other category and while the message is held.
+   */
+  readonly mentioned_contacts: readonly InboxMentionedContact[] | null;
+};
+
+export type InboxMentionedContact = {
+  readonly email: string;
+  /** Only when the reply writes it right next to the address, as in `Jane Doe <jane@example.com>`. */
+  readonly name: string | null;
 };
 
 export type InboxMessageSecurityReview = {
@@ -277,6 +292,8 @@ export type InboxMessages = {
   readonly data: readonly InboxFullMessage[];
   /** Messages in Junk that match the other filters, when a folder filter leaves Junk out. Null otherwise. */
   readonly junk_total: number | null;
+  /** True during a rebuild for live messages filtered by search_text, from, to, or subject. Results may be incomplete. */
+  readonly search_index_incomplete?: true;
   readonly pagination: {
     readonly limit: number;
     readonly total: number;
@@ -285,13 +302,32 @@ export type InboxMessages = {
   };
 };
 
-export type InboxThreadAttentionState =
-  | "needs_reply"
-  | "waiting_on_them"
-  | "done"
-  | "follow_up_due"
-  | "delivery_failed"
-  | "no_action";
+export const INBOX_THREAD_ATTENTION_STATES = [
+  "needs_reply",
+  "waiting_on_them",
+  "done",
+  "follow_up_due",
+  "delivery_failed",
+  "no_action",
+] as const;
+
+export type InboxThreadAttentionState = (typeof INBOX_THREAD_ATTENTION_STATES)[number];
+
+/** The attention filters `threads.list` and `mailboxes.listInboxThreads` share. */
+export type AttentionFilters = {
+  /** One state or several. */
+  readonly attention_state?:
+    | InboxThreadAttentionState
+    | readonly InboxThreadAttentionState[]
+    | undefined;
+  /**
+   * ISO 8601 date-time with an offset. Only threads whose `attention_since`, or last message time
+   * when it is `null`, is at or after it.
+   */
+  readonly after?: string | undefined;
+  /** ISO 8601 date-time with an offset. Only threads whose same time is before it. */
+  readonly before?: string | undefined;
+};
 
 export type InboxThreadSummary = {
   readonly object: "inbox_thread_summary";
@@ -306,6 +342,8 @@ export type InboxThreadSummary = {
   readonly done_at: string | null;
   readonly follow_up_at: string | null;
   readonly assigned_member_id: string | null;
+  /** Teammates who follow the conversation. The assignee is never one of them. */
+  readonly follower_member_ids: readonly string[];
   readonly subject: string | null;
   readonly latest_from_address: string | null;
   readonly message_count: number;
@@ -327,6 +365,8 @@ export type InboxThreadSummary = {
 
 export type InboxThreads = {
   readonly object: "inbox_threads";
+  /** Reserved for index-backed results. The thread attention queue uses database results during a search index rebuild. */
+  readonly search_index_incomplete?: true;
   readonly mailbox_id: string;
   readonly data: readonly InboxThreadSummary[];
   readonly summary: Readonly<Record<InboxThreadAttentionState, number>>;
@@ -350,6 +390,8 @@ export type InboxThreadAttentionResult = {
   readonly attention_since: string | null;
   readonly done_at: string | null;
   readonly follow_up_at: string | null;
+  /** The member the conversation is assigned to, or null. */
+  readonly assigned_member_id: string | null;
 };
 
 export type InboxReplyDraft = {
@@ -373,6 +415,8 @@ export type InboxReplyDraft = {
   readonly text: string | null;
   /** Hash of the complete canonical subject/text/HTML snapshot. Null when content is unavailable. */
   readonly content_sha256: string | null;
+  /** Whether the send quotes the answered message below the text. `html` and `text` hold only the draft's own text. */
+  readonly quote_history: boolean;
   readonly sent_message_id: string | null;
   readonly created_at: string;
   readonly updated_at: string;
@@ -429,6 +473,7 @@ export type InboxReplyDraftSend = {
   readonly draft_id: string;
   readonly status: InboxReplyDraft["status"];
   readonly message: Message;
+  readonly archive: SendArchiveStatus;
 };
 
 export type InboxThread = {
@@ -485,7 +530,12 @@ export type MailboxRuleAction =
   | { readonly type: "move"; readonly target: MailboxRuleMoveTarget }
   | { readonly type: "mark_read" }
   | { readonly type: "star" }
-  | { readonly type: "send_webhook" };
+  | { readonly type: "send_webhook" }
+  /**
+   * Forwards a copy to one of the mailbox's forwarding destinations. A pending destination
+   * receives nothing until it is confirmed.
+   */
+  | { readonly type: "forward"; readonly forwarding_id: string };
 
 export type MailboxRule = {
   readonly id: string;
@@ -521,6 +571,10 @@ export type MailboxForwarding = {
   readonly destination: string;
   readonly sender: string | null;
   readonly recipient: string | null;
+  /** Forwards only the mail an inbox rule with a forward action sends to it. */
+  readonly rules_only: boolean;
+  /** Bounces and automatic replies stay in the mailbox and are not forwarded. */
+  readonly skip_automated: boolean;
   readonly status: "pending" | "active";
   readonly verification_sent_at: string | null;
   readonly verified_at: string | null;
@@ -534,10 +588,47 @@ export type MailboxForwardingList = {
   readonly data: readonly MailboxForwarding[];
 };
 
+export type MailboxAlias = {
+  readonly object: "mailbox_alias";
+  readonly id: string;
+  readonly mailbox_id: string;
+  readonly domain_id: string;
+  /** The local part, as for a mailbox: `sales` for `sales@example.com`. */
+  readonly address: string;
+  /** The full address the alias receives mail on. */
+  readonly email: string;
+  readonly created_at: string;
+};
+
+export type MailboxAliasList = {
+  readonly object: "mailbox_alias_list";
+  readonly mailbox_id: string;
+  readonly data: readonly MailboxAlias[];
+};
+
+export type CreateMailboxAliasParams = {
+  /** The local part of the alias, such as `sales`. */
+  readonly address: string;
+  /** A domain of your organization. Defaults to the mailbox's own domain. */
+  readonly domain_id?: string | undefined;
+};
+
 export type CreateMailboxForwardingParams = {
   readonly destination: string;
   readonly sender?: string | null | undefined;
   readonly recipient?: string | null | undefined;
+  /**
+   * Forward nothing by itself: only inbox rules that name this destination send mail to it.
+   * Cannot be combined with `sender` or `recipient`.
+   */
+  readonly rules_only?: boolean | undefined;
+  /**
+   * Keep bounces and automatic replies in the mailbox instead of forwarding them. Defaults to
+   * `true` for a new destination; left out, an existing one keeps its setting. Sending a
+   * destination with only this value changed updates it in place without a new confirmation
+   * email; a pending one keeps its confirmation link.
+   */
+  readonly skip_automated?: boolean | undefined;
 };
 
 type CreateMailboxBaseParams = {
@@ -599,14 +690,23 @@ export type ListInboxMessagesParams = {
   readonly limit?: number | undefined;
   readonly has_keyword?: InboxKeyword | undefined;
   readonly not_keyword?: InboxKeyword | undefined;
+  /**
+   * `true` for messages without `$seen` (the same as `not_keyword: "$seen"`), `false` for messages
+   * with it. In a per-person mailbox this is the team's read state, as in the stored unread counts.
+   */
+  readonly unread?: boolean | undefined;
 };
 
-export type ListInboxThreadsParams = {
-  readonly attention_state?: InboxThreadAttentionState | undefined;
+/** With `sort_by: "last_message_at"`, `after` and `before` bound the last message time. */
+export type ListInboxThreadsParams = AttentionFilters & {
+  /**
+   * `true` for threads with at least one Inbox message without `$seen`, `false` for threads with
+   * none. In a per-person mailbox this is the team's read state, as in the stored unread counts.
+   */
+  /** true includes all attention states unless attention_state is set. */
+  readonly unread?: boolean | undefined;
   readonly sort_by?: "attention_since" | "last_message_at" | undefined;
   readonly order?: "asc" | "desc" | undefined;
-  readonly after?: string | undefined;
-  readonly before?: string | undefined;
   readonly cursor?: string | undefined;
   readonly limit?: number | undefined;
 };
@@ -646,6 +746,8 @@ export type CreateInboxReplyDraftParams = {
   readonly text?: string | undefined;
   readonly html?: string | undefined;
   readonly reply_mode?: "reply" | "reply_all" | undefined;
+  /** Quote the answered message below your text when the draft is sent. Defaults to false. */
+  readonly quote_history?: boolean | undefined;
   readonly expected_version: number;
   /** Files uploaded through the staged attachment flow. A draft-only key may upload them. */
   readonly staged_attachment_ids?: readonly string[] | undefined;
@@ -653,20 +755,32 @@ export type CreateInboxReplyDraftParams = {
 
 /**
  * The new body replaces the old one. HTML alone derives the text part; text alone makes a
- * plain-text draft. Send html, text or attachments; without html and text the body stays.
+ * plain-text draft. Send html, text, attachments or quote_history; without html and text the body
+ * stays.
  */
 export type UpdateInboxReplyDraftParams = {
   readonly text?: string | undefined;
   readonly html?: string | undefined;
   /** Replaces the draft's files, in this order, at most 20 and 25 MB in total. `[]` removes them all. */
   readonly attachments?: readonly DraftAttachmentSelection[] | undefined;
+  /** Turn the quote of the answered message on or off. A change makes an earlier `content_sha256` stale. */
+  readonly quote_history?: boolean | undefined;
 };
 
-export type UpdateInboxThreadAttentionParams = {
-  readonly done?: boolean | undefined;
-  readonly follow_up_at?: string | null | undefined;
-  readonly expected_version: number;
-};
+export type UpdateInboxThreadAttentionParams =
+  | {
+      readonly done?: boolean | undefined;
+      readonly follow_up_at?: string | null | undefined;
+      readonly expected_version: number;
+      readonly assigned_member_id?: never;
+    }
+  | {
+      /** Assign the conversation to a member with access to the mailbox, or `null` to unassign. Sent alone, without a version. */
+      readonly assigned_member_id: string | null;
+      readonly done?: never;
+      readonly follow_up_at?: never;
+      readonly expected_version?: never;
+    };
 
 export type DownloadInboxAttachmentParams = {
   readonly blob_id: string;

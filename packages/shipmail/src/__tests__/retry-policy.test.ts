@@ -3,6 +3,55 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { ShipmailClient } from "../client.js";
 
 describe("bounded retries", () => {
+  test("sends a single per-operation idempotency key regardless of header casing", async () => {
+    const client = new ShipmailClient({
+      apiKey: "test",
+      defaultHeaders: { "idempotency-key": "default-key" },
+      fetch: ((_url, init) => {
+        expect(new Headers(init?.headers).get("Idempotency-Key")).toBe("operation-key");
+        return Response.json({});
+      }) as typeof fetch,
+    });
+    await client.request({
+      method: "POST",
+      path: "/test",
+      methodOptions: { idempotencyKey: "operation-key" },
+    });
+  });
+
+  test("aborting a request cancels the retry delay before another attempt", async () => {
+    const controller = new AbortController();
+    let attempts = 0;
+    const client = new ShipmailClient({
+      apiKey: "test",
+      fetch: (() => {
+        attempts++;
+        setTimeout(() => controller.abort(new Error("Stopped by caller")), 0);
+        return new Response("busy", { status: 503, headers: { "Retry-After": "60" } });
+      }) as typeof fetch,
+    });
+    await expect(client.domains.list({}, { signal: controller.signal })).rejects.toThrow(
+      "Stopped by caller",
+    );
+    expect(attempts).toBe(1);
+  });
+
+  test("a caller signal preserves the per-request timeout", async () => {
+    const client = new ShipmailClient({
+      apiKey: "test",
+      maxRetries: 0,
+      fetch: ((_url, init) =>
+        new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new Error("Request deadline")), {
+            once: true,
+          });
+        })) as typeof fetch,
+    });
+    await expect(
+      client.domains.list({}, { signal: new AbortController().signal, timeout: 10 }),
+    ).rejects.toThrow("Request deadline");
+  });
+
   test.each(["2", "Mon, 14 Sep 2026 12:00:02 GMT"])(
     "honors Retry-After %s on byte responses",
     async (header) => {
@@ -92,9 +141,11 @@ test("does not replay an unkeyed mutation after a network failure", async () => 
       throw new Error("Connection lost after sending request");
     }) as typeof fetch,
   });
-  await expect(client.request({ method: "POST", path: "/messages" })).rejects.toThrow(
-    "Connection lost",
-  );
+  await expect(client.request({ method: "POST", path: "/messages" })).rejects.toMatchObject({
+    message: expect.stringContaining("Check the original operation"),
+    outcomeUnknown: true,
+    retryable: false,
+  });
   expect(attempts).toBe(1);
 });
 

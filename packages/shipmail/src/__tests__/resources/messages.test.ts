@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 
 import { ShipmailClient } from "../../client.js";
-import type { Message } from "../../types/message.js";
+import { AuthorizationError, isHeldMessage, isMessageBatchItemError } from "../../index.js";
+import type { HeldMessage, Message, MessageBatch } from "../../types/message.js";
 
 function createClient(
   handler: (input: string | URL | Request, init?: RequestInit) => Response | Promise<Response>,
@@ -23,6 +24,7 @@ const mockMessage: Message = {
   source_rfc_message_id: "<crm-123@example.com>",
   delivered_rfc_message_id: null,
   client_reference: "crm-123",
+  batch_id: null,
   metadata: { campaign: "onboarding" },
   headers: [{ name: "List-Unsubscribe-Post", value: "List-Unsubscribe=One-Click" }],
   subject: "Hello",
@@ -261,6 +263,17 @@ describe("Messages", () => {
       await client.messages.list({ mailbox_id: "mbx_456", cursor: "abc", limit: 10 });
     });
 
+    test("lists the messages of a batch without a mailbox id", async () => {
+      const client = createClient((input) => {
+        const url = new URL(String(input));
+        expect(url.searchParams.has("mailbox_id")).toBe(false);
+        expect(url.searchParams.get("batch_id")).toBe("msgb_abc123");
+        return Response.json({ data: [], pagination: { next_cursor: null, has_more: false } });
+      });
+
+      await client.messages.list({ batch_id: "msgb_abc123" });
+    });
+
     test("looks up a message by client_reference without a mailbox id", async () => {
       const client = createClient((input) => {
         const url = new URL(String(input));
@@ -274,6 +287,81 @@ describe("Messages", () => {
 
       const result = await client.messages.list({ client_reference: "crm-123" });
       expect(result.data[0]?.client_reference).toBe("crm-123");
+    });
+  });
+
+  describe("sendBatch", () => {
+    test("sends POST /messages/batch and returns one result per item", async () => {
+      const batch: MessageBatch = {
+        object: "message_batch",
+        batch_id: "msgb_abc123",
+        data: [
+          { ...mockMessage, batch_id: "msgb_abc123" },
+          {
+            object: "held_message",
+            status: "held_for_review",
+            draft_id: "drf_1",
+            mailbox_id: "mbx_456",
+            external_recipients: ["a@client.com"],
+            client_reference: "lead-2",
+            batch_id: "msgb_abc123",
+          },
+          {
+            object: "error",
+            index: 2,
+            status: 422,
+            error: { type: "validation_error", message: "Invalid email address." },
+          },
+        ],
+      };
+      const client = createClient(async (input, init) => {
+        expect(init?.method).toBe("POST");
+        expect(new URL(String(input)).pathname).toBe("/v1/messages/batch");
+        expect(new Headers(init?.headers).get("Idempotency-Key")).toBe("batch-1");
+        const body: unknown = JSON.parse(String(init?.body));
+        expect(body).toEqual({
+          messages: [
+            { mailbox_id: "mbx_456", to: ["a@example.com"], subject: "Hi", text: "Hi" },
+            {
+              mailbox_id: "mbx_456",
+              to: ["a@client.com"],
+              subject: "Hi",
+              text: "Hi",
+              client_reference: "lead-2",
+              track_reply: true,
+            },
+            { mailbox_id: "mbx_456", to: ["not-an-email"], subject: "Hi", text: "Hi" },
+          ],
+        });
+        return Response.json(batch);
+      });
+
+      const result = await client.messages.sendBatch(
+        {
+          messages: [
+            { mailbox_id: "mbx_456", to: ["a@example.com"], subject: "Hi", text: "Hi" },
+            {
+              mailbox_id: "mbx_456",
+              to: ["a@client.com"],
+              subject: "Hi",
+              text: "Hi",
+              client_reference: "lead-2",
+              track_reply: true,
+            },
+            { mailbox_id: "mbx_456", to: ["not-an-email"], subject: "Hi", text: "Hi" },
+          ],
+        },
+        { idempotencyKey: "batch-1" },
+      );
+
+      expect(result.batch_id).toBe("msgb_abc123");
+      const [sent, held, refused] = result.data;
+      if (!sent || !held || !refused) throw new Error("expected three results");
+      expect(isMessageBatchItemError(sent) || isHeldMessage(sent)).toBe(false);
+      expect(isHeldMessage(held)).toBe(true);
+      if (!isMessageBatchItemError(refused)) throw new Error("expected a refused item");
+      expect(refused.index).toBe(2);
+      expect(refused.error.type).toBe("validation_error");
     });
   });
 
@@ -356,6 +444,89 @@ describe("Messages", () => {
         to: [{ address: "user@example.com", name: "User" }],
         html: "<p>Reply</p>",
       });
+    });
+  });
+
+  describe("held for review", () => {
+    const held: HeldMessage = {
+      object: "held_message",
+      status: "held_for_review",
+      draft_id: "drf_1",
+      mailbox_id: "mbx_456",
+      external_recipients: ["a@client.com"],
+      client_reference: "crm-1",
+      batch_id: null,
+    };
+
+    test("send returns a held message on 202", async () => {
+      const client = createClient(() => Response.json(held, { status: 202 }));
+
+      const result = await client.messages.send({
+        mailbox_id: "mbx_456",
+        to: ["a@client.com"],
+        subject: "Hello",
+        text: "Hi",
+      });
+
+      expect(isHeldMessage(result)).toBe(true);
+      expect(result).toEqual(held);
+    });
+
+    test("reply returns a held message on 202", async () => {
+      const client = createClient(() => Response.json(held, { status: 202 }));
+
+      const result = await client.messages.reply("msg_123", {
+        to: ["a@client.com"],
+        text: "Thanks",
+      });
+
+      if (!isHeldMessage(result)) throw new Error("expected a held message");
+      expect(result.draft_id).toBe("drf_1");
+      expect(result.external_recipients).toEqual(["a@client.com"]);
+    });
+
+    test("a sent message is not held", async () => {
+      const client = createClient(() => Response.json(mockMessage, { status: 201 }));
+
+      const result = await client.messages.send({
+        mailbox_id: "mbx_456",
+        to: ["user@example.com"],
+        subject: "Hello",
+        text: "Hi",
+      });
+
+      expect(isHeldMessage(result)).toBe(false);
+    });
+
+    test("a refused outside send carries its code", async () => {
+      const client = createClient(() =>
+        Response.json(
+          {
+            error: {
+              type: "authorization_error",
+              code: "external_send_requires_review",
+              message: "This API key holds email to outside addresses for review.",
+              request_id: "req_1",
+            },
+          },
+          { status: 403 },
+        ),
+      );
+
+      const error = await client.messages
+        .send({
+          mailbox_id: "mbx_456",
+          to: ["a@client.com"],
+          subject: "Hello",
+          text: "Hi",
+          scheduled_at: "2030-01-01T00:00:00.000Z",
+        })
+        .catch((err: unknown) => err);
+
+      expect(error).toBeInstanceOf(AuthorizationError);
+      if (!(error instanceof AuthorizationError)) return;
+      expect(error.code).toBe("external_send_requires_review");
+      expect(error.requestId).toBe("req_1");
     });
   });
 

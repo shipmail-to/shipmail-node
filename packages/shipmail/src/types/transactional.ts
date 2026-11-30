@@ -65,7 +65,7 @@ export type ListTransactionalSendersParams = {
 
 export type CreateTransactionalSenderParams = {
   readonly domain_id: string;
-  /** The mailbox that receives replies. Its address becomes the sender's Reply-To. */
+  /** The mailbox that receives replies. Its address becomes the sender's Reply-To on every send that sets none. */
   readonly mailbox_id: string;
   /** The part before `@`: `hello` sends from `hello@mail.example.com`. */
   readonly local_part: string;

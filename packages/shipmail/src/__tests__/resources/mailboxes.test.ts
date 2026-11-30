@@ -7,6 +7,7 @@ import type {
   InboxMessages,
   InboxThread,
   Mailbox,
+  MailboxAlias,
   MailboxFolder,
   MailboxFolders,
   MailboxForwarding,
@@ -30,7 +31,8 @@ const mockMailbox: Mailbox = {
   object: "mailbox",
   id: "mbx_123",
   domain_id: "dom_456",
-  address: "hello@example.com",
+  address: "hello",
+  email: "hello@example.com",
   display_name: "Hello",
   suspended_at: null,
   suspension_reasons: [],
@@ -53,6 +55,8 @@ const mockMailboxForwarding: MailboxForwarding = {
   destination: "owner@example.net",
   sender: "newsletter@example.com",
   recipient: "nabeel@example.com",
+  rules_only: false,
+  skip_automated: true,
   status: "pending",
   verification_sent_at: "2026-07-13T12:00:00Z",
   verified_at: null,
@@ -186,6 +190,7 @@ const mockInboxMessages: InboxMessages = {
       reply_text: "Accept your Linear invite",
       category: "human",
       out_of_office_until: null,
+      mentioned_contacts: null,
     },
   ],
   pagination: { limit: 10, total: 1, has_more: false, next_cursor: null },
@@ -255,6 +260,7 @@ const mockInboxThread: InboxThread = {
       reply_text: "Hi",
       category: "human",
       out_of_office_until: null,
+      mentioned_contacts: null,
     },
   ],
 };
@@ -385,7 +391,8 @@ describe("Mailboxes", () => {
         display_name: "Hello",
       });
       expect(mailbox.id).toBe("mbx_123");
-      expect(mailbox.address).toBe("hello@example.com");
+      expect(mailbox.address).toBe("hello");
+      expect(mailbox.email).toBe("hello@example.com");
     });
 
     test("creates mailbox without optional display_name", async () => {
@@ -483,7 +490,8 @@ describe("Mailboxes", () => {
 
       const mailbox = await client.mailboxes.get("mbx_123");
       expect(mailbox.id).toBe("mbx_123");
-      expect(mailbox.address).toBe("hello@example.com");
+      expect(mailbox.address).toBe("hello");
+      expect(mailbox.email).toBe("hello@example.com");
     });
   });
 
@@ -619,6 +627,62 @@ describe("Mailboxes", () => {
     });
   });
 
+  describe("aliases", () => {
+    const mockAlias: MailboxAlias = {
+      object: "mailbox_alias",
+      id: "0f8fad5b-d9cb-469f-a165-70867728950e",
+      mailbox_id: "mbx_123",
+      domain_id: "dom_456",
+      address: "sales",
+      email: "sales@example.com",
+      created_at: "2026-11-12T10:00:00.000Z",
+    };
+
+    test("lists a mailbox's aliases", async () => {
+      const client = createClient((input, init) => {
+        expect(init?.method).toBe("GET");
+        expect(new URL(String(input)).pathname).toBe("/v1/mailboxes/mbx_123/aliases");
+        return Response.json({
+          object: "mailbox_alias_list",
+          mailbox_id: "mbx_123",
+          data: [mockAlias],
+        });
+      });
+
+      const result = await client.mailboxes.listAliases("mbx_123");
+      expect(result.data[0]?.email).toBe("sales@example.com");
+    });
+
+    test("creates an alias with an idempotency key", async () => {
+      const client = createClient((input, init) => {
+        expect(init?.method).toBe("POST");
+        expect(new URL(String(input)).pathname).toBe("/v1/mailboxes/mbx_123/aliases");
+        expect(new Headers(init?.headers).get("idempotency-key")).toBe("alias-sales");
+        expect(JSON.parse(init?.body as string)).toEqual({ address: "sales" });
+        return Response.json(mockAlias, { status: 201 });
+      });
+
+      const result = await client.mailboxes.createAlias(
+        "mbx_123",
+        { address: "sales" },
+        { idempotencyKey: "alias-sales" },
+      );
+      expect(result.address).toBe("sales");
+    });
+
+    test("deletes an alias", async () => {
+      const client = createClient((input, init) => {
+        expect(init?.method).toBe("DELETE");
+        expect(new URL(String(input)).pathname).toBe(
+          `/v1/mailboxes/mbx_123/aliases/${mockAlias.id}`,
+        );
+        return new Response(null, { status: 204 });
+      });
+
+      await client.mailboxes.deleteAlias("mbx_123", mockAlias.id);
+    });
+  });
+
   describe("folders", () => {
     test("sends GET /mailboxes/:id/folders", async () => {
       const client = createClient((input, init) => {
@@ -697,6 +761,66 @@ describe("Mailboxes", () => {
       expect(requests.map((request) => request.method)).toEqual(["GET", "PUT"]);
       expect(JSON.parse(requests[1]?.body ?? "{}")).toEqual({ rules: mockMailboxRules.rules });
     });
+
+    test("sends a forward action with its forwarding ID", async () => {
+      const forwardRule = {
+        ...mockMailboxRules.rules[0],
+        id: "0b6d1c55-4d0e-4a3b-9f8e-2f8f0b7f4a10",
+        name: "Bills to the accountant",
+        enabled: true,
+        position: 0,
+        match_mode: "all" as const,
+        stop: false,
+        conditions: [{ type: "from_is" as const, value: "billing@vendor.com" }],
+        actions: [{ type: "forward" as const, forwarding_id: "fwd_0123456789abcdefghjkmnpq" }],
+      };
+      const client = createClient((_input, init) => {
+        expect(JSON.parse(init?.body as string)).toEqual({ rules: [forwardRule] });
+        return Response.json({ ...mockMailboxRules, rules: [forwardRule] });
+      });
+
+      const updated = await client.mailboxes.updateRules("mbx_123", { rules: [forwardRule] });
+      expect(updated.rules[0]?.actions).toEqual([
+        { type: "forward", forwarding_id: "fwd_0123456789abcdefghjkmnpq" },
+      ]);
+    });
+
+    test("creates a forwarding destination only for inbox rules", async () => {
+      const client = createClient((_input, init) => {
+        expect(JSON.parse(init?.body as string)).toEqual({
+          destination: "accountant@example.net",
+          rules_only: true,
+        });
+        return Response.json({
+          ...mockMailboxForwarding,
+          sender: null,
+          recipient: null,
+          rules_only: true,
+        });
+      });
+
+      const result = await client.mailboxes.createForwarding("mbx_123", {
+        destination: "accountant@example.net",
+        rules_only: true,
+      });
+      expect(result.rules_only).toBe(true);
+    });
+
+    test("sends skip_automated and reads it back", async () => {
+      const client = createClient((_input, init) => {
+        expect(JSON.parse(init?.body as string)).toEqual({
+          destination: "me@yahoo.example",
+          skip_automated: false,
+        });
+        return Response.json({ ...mockMailboxForwarding, skip_automated: false });
+      });
+
+      const result = await client.mailboxes.createForwarding("mbx_123", {
+        destination: "me@yahoo.example",
+        skip_automated: false,
+      });
+      expect(result.skip_automated).toBe(false);
+    });
   });
 
   describe("identities", () => {
@@ -728,7 +852,8 @@ describe("Mailboxes", () => {
         expect(url.searchParams.get("to")).toBe("billing");
         expect(url.searchParams.get("subject")).toBe("Invoice");
         expect(url.searchParams.get("has_attachment")).toBe("false");
-        return Response.json(mockInboxMessages);
+        expect(url.searchParams.get("unread")).toBe("true");
+        return Response.json({ ...mockInboxMessages, search_index_incomplete: true });
       });
 
       const result = await client.mailboxes.listInboxMessages("mbx_123", {
@@ -742,7 +867,9 @@ describe("Mailboxes", () => {
         to: "billing",
         subject: "Invoice",
         has_attachment: false,
+        unread: true,
       });
+      expect(result.search_index_incomplete).toBe(true);
       expect(result.data[0]?.id).toBe("eml_123");
       expect(result.data[0]?.body_values.body_1?.value).toContain("linear.app/invite");
       expect(result.data[0]?.authentication_results?.dmarc).toBe("pass");
@@ -767,11 +894,13 @@ describe("Mailboxes", () => {
         expect(init?.method).toBe("GET");
         const url = new URL(String(input));
         expect(url.pathname).toBe("/v1/mailboxes/mbx_123/inbox/threads");
-        expect(url.searchParams.get("attention_state")).toBe("needs_reply");
+        expect(url.searchParams.get("attention_state")).toBe("needs_reply,follow_up_due");
         expect(url.searchParams.get("after")).toBe("2025-07-20T00:00:00.000Z");
         expect(url.searchParams.get("cursor")).toBe("queue_cursor");
+        expect(url.searchParams.get("unread")).toBe("false");
         return Response.json({
           object: "inbox_threads",
+          search_index_incomplete: true,
           mailbox_id: "mbx_123",
           data: [],
           summary: {
@@ -792,12 +921,39 @@ describe("Mailboxes", () => {
       });
 
       const result = await client.mailboxes.listInboxThreads("mbx_123", {
-        attention_state: "needs_reply",
+        attention_state: ["needs_reply", "follow_up_due"],
         after: "2025-07-20T00:00:00.000Z",
         cursor: "queue_cursor",
         limit: 25,
+        unread: false,
       });
       expect(result.object).toBe("inbox_threads");
+      expect(result.search_index_incomplete).toBe(true);
+    });
+
+    test("assigns a conversation without a version", async () => {
+      const client = createClient((input, init) => {
+        expect(init?.method).toBe("PATCH");
+        expect(new URL(String(input)).pathname).toBe("/v1/mailboxes/mbx_123/inbox/threads/thr_123");
+        expect(JSON.parse(String(init?.body))).toEqual({ assigned_member_id: "mem_123" });
+        return Response.json({
+          object: "inbox_thread_attention",
+          id: "thd_123",
+          thread_id: "thr_123",
+          conversation_id: "thd_123",
+          attention_state: "needs_reply",
+          version: 7,
+          attention_since: null,
+          done_at: null,
+          follow_up_at: null,
+          assigned_member_id: "mem_123",
+        });
+      });
+
+      const result = await client.mailboxes.updateInboxThreadAttention("mbx_123", "thr_123", {
+        assigned_member_id: "mem_123",
+      });
+      expect(result.assigned_member_id).toBe("mem_123");
     });
 
     test("updates state and uses a versioned draft before sending", async () => {
@@ -825,6 +981,7 @@ describe("Mailboxes", () => {
         if (url.pathname.endsWith("/drafts")) {
           expect(JSON.parse(init?.body as string)).toEqual({
             text: "Thanks for the note.",
+            quote_history: true,
             expected_version: 7,
           });
           return Response.json({
@@ -859,6 +1016,7 @@ describe("Mailboxes", () => {
       });
       await client.mailboxes.createInboxReplyDraft("mbx_123", "thr_123", {
         text: "Thanks for the note.",
+        quote_history: true,
         expected_version: 7,
       });
       await client.mailboxes.sendInboxReplyDraft("mbx_123", "thr_123", "drf_123", {
@@ -906,6 +1064,7 @@ describe("Mailboxes", () => {
         html: "<p>Thanks.</p>",
         text: "Thanks.",
         content_sha256: "a".repeat(64),
+        quote_history: false,
         sent_message_id: null,
         created_at: "2026-10-16T00:00:00.000Z",
         updated_at: "2026-10-16T00:01:00.000Z",

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { ShipmailClient } from "../client.js";
+import { Page } from "../pagination.js";
 import type { PaginatedResponse } from "../types/common.js";
 
 function createClient(
@@ -17,6 +18,22 @@ function createClient(
 type Item = { readonly id: string; readonly name: string };
 
 describe("Page pagination", () => {
+  test("a resumed page preserves the initial cursor and stops if it cannot advance", async () => {
+    const cursors: (string | null)[] = [];
+    const client = createClient((input) => {
+      cursors.push(new URL(String(input)).searchParams.get("cursor"));
+      if (cursors.length > 2) throw new Error("Unexpected page");
+      return Response.json({
+        data: [{ id: cursors.length }],
+        pagination: { next_cursor: "end", has_more: true },
+      });
+    });
+    const items = [];
+    for await (const item of new Page(client, "/domains", { cursor: "start" })) items.push(item);
+    expect(items).toEqual([{ id: 1 }, { id: 2 }]);
+    expect(cursors).toEqual(["start", "end"]);
+  });
+
   test("iterates through multiple pages", async () => {
     let requestCount = 0;
     const client = createClient((input) => {

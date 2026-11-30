@@ -19,6 +19,11 @@ export type RecurrenceNDay = {
   readonly nth_of_period?: number | undefined;
 };
 
+/**
+ * A create, or an update that changes start, duration or recurrence, is refused
+ * with 422 when one occurrence lasts longer than the time until the next one, or
+ * when until is before start.
+ */
 export type Recurrence = {
   readonly frequency: RecurrenceFrequency;
   readonly interval?: number | undefined;
@@ -106,6 +111,12 @@ export type ListCalendarEventsParams = PaginationParams & {
   readonly to: string;
   readonly expand?: boolean | undefined;
   readonly calendar_id?: string | undefined;
+  /**
+   * Search text, 1 to 200 characters after trimming. Matches title, description, location and
+   * attendee names and addresses, ignoring case and accents. Every word must match the start of a
+   * word. A new or edited event can take a few minutes to become searchable.
+   */
+  readonly q?: string | undefined;
 };
 
 export type GetCalendarEventParams = {

@@ -30,7 +30,6 @@ export type CredentialBackend = {
 };
 
 export type CredentialStore = CredentialBackend & {
-  // Runs fn while no other shipmail process changes the saved logins.
   withLock<T>(fn: () => Promise<T>): Promise<T>;
 };
 
@@ -69,9 +68,7 @@ export const runCommand: CommandRunner = (command, args, input) =>
     child.stdin.end(input ?? "");
   });
 
-// security -i reads one command per line into a 4096-byte buffer and splits a longer line.
 const SECURITY_MAX_LINE = 4000;
-// errSecItemNotFound, the exit status of security when there is nothing to delete.
 const KEYCHAIN_ITEM_NOT_FOUND = 44;
 
 export function securityQuote(value: string): string {
@@ -93,7 +90,6 @@ export function keychainStore(run: CommandRunner): CredentialBackend {
       ]);
       return result.code === 0 ? parseLogin(result.stdout.trim()) : null;
     },
-    // The secret goes to security -i on stdin, never into argv, where ps could read it.
     async write(login) {
       const command = [
         "add-generic-password",
@@ -109,7 +105,7 @@ export function keychainStore(run: CommandRunner): CredentialBackend {
       ]
         .map(securityQuote)
         .join(" ");
-      if (command.length > SECURITY_MAX_LINE) {
+      if (Buffer.byteLength(command, "utf8") > SECURITY_MAX_LINE) {
         throw new Error("The login is too large for the macOS Keychain.");
       }
       const result = await run("security", ["-i"], `${command}\n`);
@@ -146,7 +142,6 @@ export function secretToolStore(run: CommandRunner): CredentialBackend {
       );
       if (result.code !== 0) throw new Error("Could not save the login with secret-tool.");
     },
-    // secret-tool clear exits 0 when nothing matched as well, so any other exit is a failure.
     async delete(baseUrl) {
       const result = await run("secret-tool", ["clear", ...attributes(baseUrl)]);
       if (result.code !== 0) throw new Error("Could not delete the login with secret-tool.");
@@ -166,14 +161,16 @@ export function fileStore(path: string): CredentialBackend {
     let raw: string;
     try {
       raw = await readFile(path, "utf8");
-    } catch {
-      return {};
+    } catch (error) {
+      if (errorCode(error) === "ENOENT") return {};
+      throw error;
     }
     try {
-      const parsed = fileContentsSchema.safeParse(JSON.parse(raw));
-      return parsed.success ? parsed.data.logins : {};
+      return fileContentsSchema.parse(JSON.parse(raw)).logins;
     } catch {
-      return {};
+      throw new Error(
+        `Invalid credential file at ${path}. Restore or repair it before continuing.`,
+      );
     }
   }
 
@@ -204,7 +201,6 @@ export function fileStore(path: string): CredentialBackend {
   };
 }
 
-// A waiter gives up after this long behind a holder that is still running.
 const LOCK_WAIT_MS = 60_000;
 const LOCK_RETRY_MS = 50;
 
@@ -230,8 +226,6 @@ function lockHolder(content: string): number | null {
   return match?.[1] ? Number(match[1]) : null;
 }
 
-// Creates a lock file with its content in one step: the content goes to a private file, which is
-// then hard-linked to the lock path. link() fails when the file exists, so a lock is never empty.
 async function tryCreateLock(path: string, owner: string): Promise<boolean> {
   const staged = `${path}.${randomBytes(8).toString("hex")}.tmp`;
   await writeFile(staged, owner, { mode: 0o600, flag: "wx" });
@@ -246,15 +240,11 @@ async function tryCreateLock(path: string, owner: string): Promise<boolean> {
   }
 }
 
-// True when the file names a holder that has exited, or names none at all.
 function abandoned(content: string): boolean {
   const holder = lockHolder(content);
   return holder === null || !processAlive(holder);
 }
 
-// Only one waiter breaks a lock at a time, and only if the lock still holds the content it judged
-// abandoned. The breaker file names its process too, so it is cleared only once that process has
-// exited: a paused breaker keeps its turn, and a running holder never loses its lock.
 export async function breakLock(path: string, observed: string, owner: string): Promise<void> {
   const breaker = `${path}.break`;
   if (!(await tryCreateLock(breaker, owner))) {
@@ -271,10 +261,6 @@ export async function breakLock(path: string, observed: string, owner: string): 
   }
 }
 
-// A lock file that holds "<pid> <random token>". A waiter waits while the holder runs, breaks the
-// lock once the holder has exited, and gives up after waitMs whatever the reason. Release removes
-// only our own lock; nobody else can replace it while we run, because a running holder's lock is
-// never broken.
 export async function withFileLock<T>(
   path: string,
   fn: () => Promise<T>,
@@ -307,16 +293,12 @@ async function onPath(command: string, env: Record<string, string | undefined>):
       await access(join(directory, command), constants.X_OK);
       return true;
     } catch {
-      // Not in this directory.
+      continue;
     }
   }
   return false;
 }
 
-// The system keychain when there is one, otherwise a private file. A keychain that fails to save
-// (secret-tool without a running keyring, for example) falls back to the file as well. A file
-// entry always wins over a keychain entry, so a fallback write cannot leave an older keychain
-// login in charge; a later successful keychain write removes the file entry.
 export async function defaultCredentialStore(options: {
   readonly env: Record<string, string | undefined>;
   readonly platform: NodeJS.Platform;
@@ -371,9 +353,6 @@ export async function defaultCredentialStore(options: {
         () => null,
         (error: unknown) => (error instanceof Error ? error : new Error(String(error))),
       );
-      // The keychain reports a failed read as no login, so a failed delete leaves its state unknown.
-      // Keep the fallback login then: it is the newer one, and deleting it could hand an older
-      // keychain login back to every command.
       if (nativeError) throw nativeError;
       await file.delete(baseUrl);
     },

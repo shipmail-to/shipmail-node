@@ -15,6 +15,7 @@ import type {
   ResubscribeSubscriberParams,
   Subscriber,
   SubscriberResult,
+  UnsubscribeSubscriberParams,
   UpdateAudienceFeedParams,
   UpdateAudienceParams,
   UpdateSubscriberParams,
@@ -108,6 +109,7 @@ class WelcomeSequences extends ApiResource {
     });
   }
 
+  /** @deprecated Use the newsletterFlows resource. */
   createStep(
     audienceId: string,
     params: CreateWelcomeStepParams,
@@ -121,6 +123,7 @@ class WelcomeSequences extends ApiResource {
     });
   }
 
+  /** @deprecated Use the newsletterFlows resource. */
   updateStep(
     audienceId: string,
     stepId: string,
@@ -135,6 +138,7 @@ class WelcomeSequences extends ApiResource {
     });
   }
 
+  /** @deprecated Use the newsletterFlows resource. */
   deleteStep(
     audienceId: string,
     stepId: string,
@@ -294,11 +298,13 @@ class Subscribers extends ApiResource {
   unsubscribe(
     audienceId: string,
     subscriberId: string,
+    params?: UnsubscribeSubscriberParams,
     options?: MethodOptions,
   ): Promise<Subscriber> {
     return this.client.request<Subscriber>({
       method: "POST",
       path: `${base(audienceId)}/${encodeURIComponent(subscriberId)}/unsubscribe`,
+      body: params,
       methodOptions: options,
     });
   }

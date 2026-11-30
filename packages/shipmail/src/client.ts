@@ -3,14 +3,17 @@ import { Audiences } from "./resources/audiences.js";
 import { Automations } from "./resources/automations.js";
 import { BookingLinks } from "./resources/booking-links.js";
 import { BookingPages } from "./resources/booking-pages.js";
+import { BookingSettingsResource } from "./resources/booking-settings.js";
 import { Calendar } from "./resources/calendar.js";
 import { Capabilities } from "./resources/capabilities.js";
 import { Customers } from "./resources/customers.js";
+import { Docs } from "./resources/docs.js";
 import { Domains } from "./resources/domains.js";
 import { EventQueues } from "./resources/event-queues.js";
 import { Mailboxes } from "./resources/mailboxes.js";
 import { Members } from "./resources/members.js";
 import { Messages } from "./resources/messages.js";
+import { NewsletterFlows } from "./resources/newsletter-flows.js";
 import { Newsletters } from "./resources/newsletters.js";
 import { Organization } from "./resources/organization.js";
 import { ReplyScans } from "./resources/reply-scans.js";
@@ -53,6 +56,22 @@ function calculateBackoff(attempt: number, retryAfterMs?: number): number {
   return base + jitter;
 }
 
+function waitForRetry(delay: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    function abort(): void {
+      clearTimeout(timer);
+      const reason: unknown = signal?.reason;
+      reject(new ConnectionError(reason instanceof Error ? reason.message : "Request aborted"));
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", abort);
+      resolve();
+    }, delay);
+    if (signal?.aborted) abort();
+    else signal?.addEventListener("abort", abort, { once: true });
+  });
+}
+
 function isApiErrorBody(value: unknown): value is ApiErrorBody {
   if (typeof value !== "object" || value === null) return false;
   const obj = value as Record<string, unknown>;
@@ -68,11 +87,17 @@ function rawBodyToBlobPart(rawBody: ArrayBuffer | Uint8Array): BlobPart {
   return buffer;
 }
 
+// A list goes out as one comma-separated value.
+export type QueryParams = Record<
+  string,
+  string | number | boolean | readonly (string | number)[] | undefined
+>;
+
 export type RequestOptions = {
   readonly method: string;
   readonly path: string;
   readonly body?: unknown | undefined;
-  readonly query?: Record<string, string | number | boolean | undefined> | undefined;
+  readonly query?: QueryParams | undefined;
   readonly rawBody?: ArrayBuffer | Uint8Array | undefined;
   readonly contentType?: string | undefined;
   readonly methodOptions?: MethodOptions | undefined;
@@ -93,14 +118,17 @@ export class ShipmailClient {
   readonly automations: Automations;
   readonly bookingLinks: BookingLinks;
   readonly bookingPages: BookingPages;
+  readonly bookingSettings: BookingSettingsResource;
   readonly capabilities: Capabilities;
   readonly calendar: Calendar;
   readonly customers: Customers;
+  readonly docs: Docs;
   readonly domains: Domains;
   readonly eventQueues: EventQueues;
   readonly mailboxes: Mailboxes;
   readonly members: Members;
   readonly messages: Messages;
+  readonly newsletterFlows: NewsletterFlows;
   readonly newsletters: Newsletters;
   readonly organization: Organization;
   readonly replyScans: ReplyScans;
@@ -143,14 +171,17 @@ export class ShipmailClient {
     this.automations = new Automations(this);
     this.bookingLinks = new BookingLinks(this);
     this.bookingPages = new BookingPages(this);
+    this.bookingSettings = new BookingSettingsResource(this);
     this.capabilities = new Capabilities(this);
     this.calendar = new Calendar(this);
     this.customers = new Customers(this);
+    this.docs = new Docs(this);
     this.domains = new Domains(this);
     this.eventQueues = new EventQueues(this);
     this.mailboxes = new Mailboxes(this);
     this.members = new Members(this);
     this.messages = new Messages(this);
+    this.newsletterFlows = new NewsletterFlows(this);
     this.newsletters = new Newsletters(this);
     this.organization = new Organization(this);
     this.replyScans = new ReplyScans(this);
@@ -188,9 +219,27 @@ export class ShipmailClient {
     const url = this.buildUrl(options.path, options.query);
     let lastError: ShipmailError | undefined;
     const methodOpts = options.methodOptions;
-    const retryHeaders = new Headers({ ...this.defaultHeaders, ...methodOpts?.headers });
+    const headers = new Headers(this.defaultHeaders);
+    if (this.apiKey) headers.set("Authorization", `Bearer ${this.apiKey}`);
+    headers.set("User-Agent", `shipmail-node/${VERSION}`);
+    headers.set("Accept", accept);
+    for (const [name, value] of Object.entries(methodOpts?.headers ?? {})) headers.set(name, value);
+    if (methodOpts?.idempotencyKey) headers.set("Idempotency-Key", methodOpts.idempotencyKey);
+    let body: BodyInit | null = null;
+    try {
+      if (options.rawBody !== undefined) {
+        headers.set("Content-Type", options.contentType ?? "application/octet-stream");
+        body = new Blob([rawBodyToBlobPart(options.rawBody)]);
+      } else if (options.body !== undefined) {
+        headers.set("Content-Type", "application/json");
+        body = JSON.stringify(options.body);
+      }
+    } catch (err) {
+      throw new ConnectionError(err instanceof Error ? err.message : "Invalid request body");
+    }
+
     const method = options.method.toUpperCase();
-    const idempotencyKey = methodOpts?.idempotencyKey || retryHeaders.get("Idempotency-Key");
+    const idempotencyKey = headers.get("Idempotency-Key");
     const canRetry =
       ["GET", "HEAD", "OPTIONS"].includes(method) ||
       (["POST", "PATCH", "PUT"].includes(method) && Boolean(idempotencyKey?.trim()));
@@ -199,98 +248,98 @@ export class ShipmailClient {
     for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
       if (attempt > 0) {
         const delay = calculateBackoff(attempt - 1, retryAfterMs);
-        await new Promise((resolve) => setTimeout(resolve, delay));
+        await waitForRetry(delay, methodOpts?.signal);
       }
 
-      let response: Response;
+      const callerSignal = methodOpts?.signal;
+      const timeoutSignal = AbortSignal.timeout(methodOpts?.timeout ?? this.timeout);
+      const controller = new AbortController();
+      const abort = (): void =>
+        controller.abort(callerSignal?.aborted ? callerSignal.reason : timeoutSignal.reason);
+      callerSignal?.addEventListener("abort", abort, { once: true });
+      timeoutSignal.addEventListener("abort", abort, { once: true });
       try {
-        const headers: Record<string, string> = {
-          ...this.defaultHeaders,
-          Authorization: `Bearer ${this.apiKey}`,
-          "User-Agent": `shipmail-node/${VERSION}`,
-          Accept: accept,
-          ...methodOpts?.headers,
-        };
-
-        if (methodOpts?.idempotencyKey) {
-          headers["Idempotency-Key"] = methodOpts.idempotencyKey;
+        let response: Response;
+        try {
+          callerSignal?.throwIfAborted();
+          response = await this.fetchFn(url, {
+            method: options.method,
+            headers,
+            body,
+            signal: controller.signal,
+          });
+        } catch (err) {
+          lastError = new ConnectionError(
+            err instanceof Error ? err.message : "Request failed",
+            !canRetry,
+          );
+          if (canRetry && !methodOpts?.signal?.aborted && attempt < this.maxRetries) {
+            retryAfterMs = undefined;
+            continue;
+          }
+          throw lastError;
         }
 
-        let body: BodyInit | null = null;
-        if (options.rawBody !== undefined) {
-          headers["Content-Type"] = options.contentType ?? "application/octet-stream";
-          body = new Blob([rawBodyToBlobPart(options.rawBody)]);
-        } else if (options.body !== undefined) {
-          headers["Content-Type"] = "application/json";
-          body = JSON.stringify(options.body);
+        if (response.ok) {
+          return await parseSuccess(response);
         }
 
-        const effectiveTimeout = methodOpts?.timeout ?? this.timeout;
-
-        response = await this.fetchFn(url, {
-          method: options.method,
-          headers,
-          body,
-          signal: methodOpts?.signal ?? AbortSignal.timeout(effectiveTimeout),
-        });
-      } catch (err) {
-        lastError = new ConnectionError(err instanceof Error ? err.message : "Request failed");
-        if (canRetry && !methodOpts?.signal?.aborted && attempt < this.maxRetries) {
-          retryAfterMs = undefined;
-          continue;
+        let errorBody: unknown;
+        try {
+          errorBody = await response.json();
+        } catch {
+          errorBody = null;
         }
-        throw lastError;
-      }
 
-      if (response.ok) {
-        return parseSuccess(response);
-      }
-
-      let errorBody: unknown;
-      try {
-        errorBody = await response.json();
-      } catch {
-        errorBody = null;
-      }
-
-      if (isApiErrorBody(errorBody)) {
-        lastError = mapErrorFromResponse(response.status, errorBody);
-      } else {
-        lastError = new ShipmailError(`Request failed with status ${response.status}`, {
-          status: response.status,
-          retryable: isRetryableStatus(response.status),
-        });
-      }
-
-      retryAfterMs = parseRetryAfter(response.headers.get("Retry-After"));
-      if (retryAfterMs === undefined && lastError instanceof RateLimitError) {
-        const seconds = lastError.retryAfter;
-        if (typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0) {
-          retryAfterMs = seconds * 1000;
+        const requestId = response.headers.get("x-request-id") ?? undefined;
+        retryAfterMs = parseRetryAfter(response.headers.get("Retry-After"));
+        const outcomeUnknown = response.status >= 500 && !canRetry;
+        const retryAfter = retryAfterMs === undefined ? undefined : Math.ceil(retryAfterMs / 1000);
+        if (isApiErrorBody(errorBody)) {
+          lastError = mapErrorFromResponse(response.status, errorBody, requestId, {
+            outcomeUnknown,
+            retryAfter,
+            canRetry,
+          });
+        } else {
+          lastError = new ShipmailError(`Request failed with status ${response.status}`, {
+            status: response.status,
+            requestId,
+            retryable: canRetry && isRetryableStatus(response.status),
+            outcomeUnknown,
+            retryAfter,
+          });
         }
-      }
-      if (
-        !canRetry ||
-        !lastError.retryable ||
-        attempt >= this.maxRetries ||
-        (retryAfterMs !== undefined && retryAfterMs > MAX_RETRY_AFTER_MS)
-      ) {
-        throw lastError;
+
+        if (retryAfterMs === undefined && lastError instanceof RateLimitError) {
+          const seconds = lastError.retryAfter;
+          if (typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0) {
+            retryAfterMs = seconds * 1000;
+          }
+        }
+        if (
+          !canRetry ||
+          !lastError.retryable ||
+          attempt >= this.maxRetries ||
+          (retryAfterMs !== undefined && retryAfterMs > MAX_RETRY_AFTER_MS)
+        ) {
+          throw lastError;
+        }
+      } finally {
+        callerSignal?.removeEventListener("abort", abort);
+        timeoutSignal.removeEventListener("abort", abort);
       }
     }
 
     throw lastError ?? new ShipmailError("Request failed after retries");
   }
 
-  private buildUrl(
-    path: string,
-    query?: Record<string, string | number | boolean | undefined>,
-  ): string {
+  private buildUrl(path: string, query?: QueryParams): string {
     const url = new URL(`${this.baseUrl}${path}`);
     if (query) {
       for (const [key, value] of Object.entries(query)) {
         if (value !== undefined) {
-          url.searchParams.set(key, String(value));
+          url.searchParams.set(key, typeof value === "object" ? value.join(",") : String(value));
         }
       }
     }

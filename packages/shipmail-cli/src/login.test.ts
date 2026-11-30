@@ -116,7 +116,6 @@ const authorizationServer = {
   code_challenge_methods_supported: ["S256"],
 };
 
-// A fake authorization server and REST API behind the injected fetch.
 function fakeServer(
   overrides: {
     readonly token?: (body: URLSearchParams) => Response;
@@ -165,7 +164,6 @@ function fakeServer(
   };
 }
 
-// Plays the browser: follows the authorize URL by calling the CLI's loopback callback.
 function browser(answer: (authorize: URL) => Record<string, string>) {
   const visits: URL[] = [];
   const responses: Promise<Response>[] = [];
@@ -319,7 +317,6 @@ describe("shipmail login", () => {
     expect(server.find("/api/auth/oauth2/register")).toHaveLength(0);
   });
 
-  // Sends a raw HTTP request, so the request target reaches the listener unnormalized.
   function rawRequest(callback: URL, requestLine: string): Promise<string> {
     return new Promise((resolve, reject) => {
       const socket = connect(Number(callback.port), "127.0.0.1", () => {
@@ -568,7 +565,6 @@ describe("refresh and logout across processes", () => {
     for (const directory of directories.splice(0)) rmSync(directory, { recursive: true });
   });
 
-  // Each call stands for a separate shipmail process sharing one credentials file and its lock.
   async function sharedFileStores() {
     const configHome = mkdtempSync(join(tmpdir(), "shipmail-cli-lock-"));
     directories.push(configHome);
@@ -582,7 +578,6 @@ describe("refresh and logout across processes", () => {
     return { open, configHome };
   }
 
-  // A token endpoint that rotates refresh tokens and rejects a spent one, like Better Auth.
   function rotatingServer(valid: Map<string, number>, onRefresh?: () => void) {
     return fakeServer({
       token: (body) => {
@@ -660,7 +655,6 @@ describe("refresh and logout across processes", () => {
     let reads = 0;
     store.read = (baseUrl) => {
       reads += 1;
-      // After the first read, another process saves a newer login that is also about to expire.
       if (reads === 2) {
         store.logins.set(
           BASE_URL,
@@ -692,7 +686,6 @@ describe("refresh and logout across processes", () => {
       organizationId: "org_B",
       expiresAt: Date.now() + 3_600_000,
     });
-    // While the refresh is in flight, the person signs in again as another account.
     const server = rotatingServer(new Map([["refresh_1", 1]]), () => {
       store.logins.set(BASE_URL, accountB);
     });
@@ -751,7 +744,6 @@ describe("refresh and logout across processes", () => {
     expect(order).toEqual(["first", "first done", "second"]);
     expect(statSync(join(directory, "nested")).mode & 0o777).toBe(0o700);
 
-    // A lock whose holder still runs is kept, however old, until the waiter gives up.
     writeFileSync(lockPath, `${process.pid} ${"a".repeat(32)}`);
     const aged = new Date(Date.now() - 3_600_000);
     utimesSync(lockPath, aged, aged);
@@ -760,7 +752,6 @@ describe("refresh and logout across processes", () => {
     );
     expect(existsSync(lockPath)).toBe(true);
 
-    // A lock whose holder exited is broken, and so is one without a holder.
     writeFileSync(lockPath, `${2 ** 22 + 12345} ${"b".repeat(32)}`);
     expect(await withFileLock(lockPath, () => Promise.resolve("ran"))).toBe("ran");
     expect(existsSync(lockPath)).toBe(false);
@@ -777,12 +768,10 @@ describe("refresh and logout across processes", () => {
     const live = `${process.pid} ${"c".repeat(32)}`;
     const me = `${process.pid} ${"e".repeat(32)}`;
 
-    // Another waiter broke the dead lock and a new holder took it before this waiter acted.
     writeFileSync(lockPath, live);
     await breakLock(lockPath, dead, me);
     expect(readFileSync(lockPath, "utf8")).toBe(live);
 
-    // Only one waiter breaks at a time: a running breaker keeps its turn, however long it pauses.
     writeFileSync(lockPath, dead);
     writeFileSync(`${lockPath}.break`, live);
     const old = new Date(Date.now() - 3_600_000);
@@ -791,7 +780,6 @@ describe("refresh and logout across processes", () => {
     expect(readFileSync(lockPath, "utf8")).toBe(dead);
     expect(existsSync(`${lockPath}.break`)).toBe(true);
 
-    // A breaker whose process exited is cleared, and the next break succeeds.
     writeFileSync(`${lockPath}.break`, dead);
     await breakLock(lockPath, dead, me);
     await breakLock(lockPath, dead, me);
@@ -803,7 +791,6 @@ describe("refresh and logout across processes", () => {
     const directory = mkdtempSync(join(tmpdir(), "shipmail-cli-lock-"));
     directories.push(directory);
     const lockPath = join(directory, "credentials.lock");
-    // A directory at the lock path exists for link() but cannot be read as a file.
     mkdirSync(lockPath);
     await expect(withFileLock(lockPath, () => Promise.resolve("ran"), 150)).rejects.toThrow(
       "Another shipmail command is using the saved login.",
@@ -920,7 +907,6 @@ describe("credential storage", () => {
     expect(notices[0]).not.toContain("access_1");
   });
 
-  // How security -i splits a line: double quotes group words, a backslash escapes the next character.
   function securityWords(line: string): string[] {
     const words: string[] = [];
     let word: string | null = null;
@@ -998,12 +984,34 @@ describe("credential storage", () => {
     expect(joined).not.toContain("refresh");
   });
 
-  test("refuses a Keychain line that security -i would split", async () => {
-    const run: CommandRunner = () => Promise.resolve({ code: 0, stdout: "" });
-    await expect(
-      keychainStore(run).write(storedLogin({ accessToken: "a".repeat(4000) })),
-    ).rejects.toThrow("too large");
-  });
+  test.each(["a".repeat(4000), "é".repeat(2000)])(
+    "refuses an oversized Keychain line",
+    async (accessToken) => {
+      const run: CommandRunner = () => Promise.resolve({ code: 0, stdout: "" });
+      await expect(keychainStore(run).write(storedLogin({ accessToken }))).rejects.toThrow(
+        "too large",
+      );
+    },
+  );
+
+  test.each(['{"logins":{"old":"private-value"}}', "private-value"])(
+    "preserves an unreadable credential file on login and logout",
+    async (contents) => {
+      const path = join(tempConfigHome(), "credentials.json");
+      writeFileSync(path, contents);
+      const store = fileStore(path);
+      for (const action of [
+        () => store.write(awkwardLogin),
+        () => store.delete(BASE_URL),
+        () => store.read(BASE_URL),
+      ]) {
+        await expect(action()).rejects.toThrow(
+          `Invalid credential file at ${path}. Restore or repair it before continuing.`,
+        );
+        expect(readFileSync(path, "utf8")).toBe(contents);
+      }
+    },
+  );
 
   test("a fallback login wins over an older Keychain login", async () => {
     const configHome = tempConfigHome();
@@ -1019,7 +1027,6 @@ describe("credential storage", () => {
         const saved = keychain.get(BASE_URL);
         return Promise.resolve(saved ? { code: 0, stdout: saved } : { code: 44, stdout: "" });
       }
-      // A Keychain that refuses to save may refuse to delete as well.
       return Promise.resolve({ code: 1, stdout: "" });
     };
     const store = await defaultCredentialStore({
@@ -1094,7 +1101,6 @@ describe("credential storage", () => {
     await expect(store.delete(BASE_URL)).rejects.toThrow(
       "Could not delete the login from the macOS Keychain.",
     );
-    // The keychain state is unknown, so the fallback login is kept rather than risk an older one.
     expect(await store.read(BASE_URL)).not.toBeNull();
   });
 
@@ -1108,7 +1114,6 @@ describe("credential storage", () => {
     await expect(keychainStore(exitWith(51)).delete(BASE_URL)).rejects.toThrow(
       "Could not delete the login from the macOS Keychain.",
     );
-    // secret-tool clear exits 0 when nothing matched.
     await expect(secretToolStore(exitWith(0)).delete(BASE_URL)).resolves.toBeUndefined();
     await expect(secretToolStore(exitWith(1)).delete(BASE_URL)).rejects.toThrow(
       "Could not delete the login with secret-tool.",

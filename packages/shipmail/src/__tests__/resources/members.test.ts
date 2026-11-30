@@ -23,6 +23,7 @@ const mockMember: Member = {
   name: "Alice",
   role: "admin",
   mailbox_access: { scope: "selected", mailbox_ids: ["mbx_support"] },
+  manage_only: false,
   created_at: "2026-01-01T00:00:00Z",
 };
 
@@ -102,6 +103,7 @@ describe("Members", () => {
       role: "member",
       mailbox_access: { scope: "selected", mailbox_ids: ["mbx_support"] },
       newsletter_role: "editor",
+      manage_only: false,
       created_at: "2026-10-27T00:00:00Z",
       expires_at: "2026-11-03T00:00:00Z",
     };
@@ -123,6 +125,7 @@ describe("Members", () => {
       role: "admin",
       mailbox_access: { scope: "all", mailbox_ids: [] },
       newsletter_role: null,
+      manage_only: false,
       created_at: "2026-10-27T00:00:00Z",
       expires_at: null,
     };
@@ -169,5 +172,32 @@ describe("Members", () => {
       "PUT /v1/members/mem_alice/mailboxes/mbx_sales",
       "DELETE /v1/members/mem_alice/mailboxes/mbx_sales",
     ]);
+  });
+
+  test("invites an Admin as Manage only", async () => {
+    const client = createClient(async (_input, init) => {
+      expect(JSON.parse(String(init?.body))).toEqual({
+        email: "setup@agency.test",
+        role: "admin",
+        manage_only: true,
+      });
+      return Response.json({}, { status: 201 });
+    });
+    await client.members.invite({ email: "setup@agency.test", role: "admin", manage_only: true });
+  });
+
+  test("switches a member to Manage only and back", async () => {
+    const bodies: unknown[] = [];
+    const client = createClient(async (input, init) => {
+      expect(init?.method).toBe("PUT");
+      expect(new URL(String(input)).pathname).toBe("/v1/members/mem_alice/manage-only");
+      bodies.push(JSON.parse(String(init?.body)));
+      return Response.json(mockMember);
+    });
+    expect(await client.members.setManageOnly("mem_alice", { manage_only: true })).toEqual(
+      mockMember,
+    );
+    await client.members.setManageOnly("mem_alice", { manage_only: false });
+    expect(bodies).toEqual([{ manage_only: true }, { manage_only: false }]);
   });
 });

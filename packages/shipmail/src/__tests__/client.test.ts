@@ -22,6 +22,22 @@ function getHeaders(init?: RequestInit): Headers {
 }
 
 describe("ShipmailClient", () => {
+  test.each([true, false])(
+    "retains the request ID header for errors (structured body: %s)",
+    async (structured) => {
+      const headers = { "X-Request-Id": "req_123" };
+      const client = createClient(() =>
+        structured
+          ? Response.json(
+              { error: { type: "not_found", message: "missing" } },
+              { status: 404, headers },
+            )
+          : new Response("missing", { status: 404, headers }),
+      );
+      await expect(client.status.get()).rejects.toMatchObject({ requestId: "req_123" });
+    },
+  );
+
   describe("default headers", () => {
     test("sends Authorization Bearer header", async () => {
       const client = createClient((input, init) => {
@@ -70,6 +86,36 @@ describe("ShipmailClient", () => {
   });
 
   describe("retry behavior", () => {
+    test.each(["read", "keyed send", "unkeyed send"] as const)(
+      "preserves outage details and safe retry guidance for a %s",
+      async (operation) => {
+        const client = createClient(() =>
+          Response.json(
+            { error: { type: "internal_error", code: "service_unavailable", message: "Outage" } },
+            { status: 503, headers: { "Retry-After": "60" } },
+          ),
+        );
+        const pending =
+          operation === "read"
+            ? client.status.get()
+            : client.messages.send(
+                { mailbox_id: "mbx_1", to: ["user@example.com"], subject: "Test", text: "Test" },
+                operation === "keyed send" ? { idempotencyKey: "test-operation" } : undefined,
+              );
+        await expect(pending).rejects.toMatchObject({
+          status: 503,
+          code: "service_unavailable",
+          retryAfter: 60,
+          retryable: operation !== "unkeyed send",
+          outcomeUnknown: operation === "unkeyed send",
+          message:
+            operation === "unkeyed send"
+              ? expect.stringContaining("Check the original operation")
+              : "Outage",
+        });
+      },
+    );
+
     test("retries on 5xx responses up to maxRetries", async () => {
       let attempts = 0;
       const client = createClient(

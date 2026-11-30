@@ -50,6 +50,7 @@ const mockNewsletter: Newsletter = {
   add_utm_tags: false,
   opened_count: null,
   clicked_count: null,
+  feed_click_count: null,
   send_limit: null,
   held_count: 0,
   subject_b: null,
@@ -298,6 +299,7 @@ describe("Newsletters", () => {
         track_engagement: true,
         opened_count: 12,
         clicked_count: 4,
+        feed_click_count: 7,
       });
     });
 
@@ -305,6 +307,7 @@ describe("Newsletters", () => {
     expect(newsletter.track_engagement).toBe(true);
     expect(newsletter.opened_count).toBe(12);
     expect(newsletter.clicked_count).toBe(4);
+    expect(newsletter.feed_click_count).toBe(7);
   });
 
   test("update sends PATCH /newsletters/:id with add_utm_tags", async () => {

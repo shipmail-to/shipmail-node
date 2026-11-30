@@ -131,6 +131,8 @@ export type Newsletter = {
   readonly add_utm_tags: boolean;
   readonly opened_count: number | null;
   readonly clicked_count: number | null;
+  /** Clicks on the newsletter's Atom feed entry, title link included. Not unique readers. */
+  readonly feed_click_count: number | null;
   /** The limit the newsletter was scheduled with. Null sends to everyone. */
   readonly send_limit: number | null;
   /** Subscribers held past `send_limit`. Send them the newsletter with `sendToMore`. */
@@ -252,6 +254,7 @@ export const NEWSLETTER_RECIPIENT_REASONS = [
   "cancelled",
   "content_in_review",
   "email_removed",
+  "condition_not_met",
   "skipped_other",
   "bounced",
   "complained",
@@ -316,6 +319,7 @@ export type CreateNewsletterParams = {
   readonly view_in_browser?: boolean | undefined;
   readonly feed_entry_url?: string | null | undefined;
   readonly styling_mode?: NewsletterStylingMode | undefined;
+  /** Tracks opens and clicks. Omitted on create, it takes the audience's `track_engagement_default`. */
   readonly track_engagement?: boolean | undefined;
   readonly add_utm_tags?: boolean | undefined;
   /**

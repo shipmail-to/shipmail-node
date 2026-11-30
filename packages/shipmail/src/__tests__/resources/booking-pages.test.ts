@@ -34,6 +34,17 @@ const mockPage: BookingPage = {
   max_advance_days: 30,
   conferencing_provider: "zoom",
   active: true,
+  notify_host: true,
+  require_email_verification: false,
+  questions: [{ id: "q_company", label: "Company", type: "text", required: false }],
+  duration_options: [],
+  weekly_hours: [1, 2, 3, 4, 5].map((day) => ({ day, start_minutes: 540, end_minutes: 1020 })),
+  date_overrides: [],
+  max_bookings_per_day: null,
+  max_bookings_per_week: null,
+  reminder_minutes_before: null,
+  follow_up_minutes_after: null,
+  follow_up_message: null,
   created_at: "2026-01-01T00:00:00Z",
   updated_at: "2026-01-01T00:00:00Z",
 };
@@ -47,6 +58,8 @@ describe("BookingPages", () => {
         slug: "intro",
         conferencing_provider: "google_meet",
         lock_timezone: true,
+        notify_host: false,
+        questions: [{ label: "Company", type: "text" }],
       });
       return Response.json(mockPage);
     });
@@ -62,9 +75,13 @@ describe("BookingPages", () => {
       timezone: "America/New_York",
       lock_timezone: true,
       conferencing_provider: "google_meet",
+      notify_host: false,
+      questions: [{ label: "Company", type: "text" }],
     });
     expect(page.id).toBe("bkp_1");
     expect(page.conferencing_provider).toBe("zoom");
+    expect(page.notify_host).toBe(true);
+    expect(page.questions[0]?.id).toBe("q_company");
   });
 
   test("list sends GET /booking-pages", async () => {
@@ -92,6 +109,96 @@ describe("BookingPages", () => {
     expect(page.conferencing_provider).toBeNull();
   });
 
+  test("update sends the whole questions list", async () => {
+    const questions = [
+      { id: "q_company", label: "Company", type: "text", required: true },
+      { label: "Phone", type: "phone" },
+    ] as const;
+    const client = createClient((_input, init) => {
+      expect(JSON.parse(init?.body as string)).toEqual({
+        notify_host: false,
+        require_email_verification: true,
+        questions,
+      });
+      return Response.json({ ...mockPage, notify_host: false, require_email_verification: true });
+    });
+    const page = await client.bookingPages.update("bkp_1", {
+      notify_host: false,
+      require_email_verification: true,
+      questions,
+    });
+    expect(page.notify_host).toBe(false);
+    expect(page.require_email_verification).toBe(true);
+  });
+
+  test("create sends lengths, weekly hours, overrides, limits and emails", async () => {
+    const params = {
+      name: "Consult",
+      mailbox: "orders@papertrail-studio.test",
+      slug: "consult",
+      duration_minutes: 30,
+      duration_options: [15, 30, 60],
+      timezone: "Europe/Lisbon",
+      weekly_hours: [
+        { day: 1, start_minutes: 540, end_minutes: 720 },
+        { day: 1, start_minutes: 780, end_minutes: 1020 },
+      ],
+      date_overrides: [{ start_date: "2026-12-24", end_date: "2026-12-26", intervals: [] }],
+      max_bookings_per_day: 4,
+      max_bookings_per_week: 12,
+      reminder_minutes_before: 1440,
+      follow_up_minutes_after: 60,
+      follow_up_message: "Thanks for your time.",
+    } as const;
+    const client = createClient((_input, init) => {
+      expect(JSON.parse(init?.body as string)).toEqual(params);
+      return Response.json({
+        ...mockPage,
+        ...params,
+        availability_days: [1],
+        window_start_minutes: 540,
+        window_end_minutes: 1020,
+      });
+    });
+    const page = await client.bookingPages.create(params);
+    expect(page.duration_options).toEqual([15, 30, 60]);
+    expect(page.weekly_hours).toHaveLength(2);
+    expect(page.reminder_minutes_before).toBe(1440);
+  });
+
+  test("update can turn the limits and emails off", async () => {
+    const params = {
+      weekly_hours: null,
+      max_bookings_per_day: null,
+      reminder_minutes_before: null,
+      follow_up_minutes_after: null,
+      follow_up_message: null,
+    } as const;
+    const client = createClient((_input, init) => {
+      expect(JSON.parse(init?.body as string)).toEqual(params);
+      return Response.json(mockPage);
+    });
+    const page = await client.bookingPages.update("bkp_1", params);
+    expect(page.max_bookings_per_day).toBeNull();
+  });
+
+  test("slots sends the duration", async () => {
+    const client = createClient((input) => {
+      expect(new URL(String(input)).searchParams.get("duration")).toBe("60");
+      return Response.json({
+        object: "booking_page_slots",
+        booking_page_id: "bkp_1",
+        timezone: "Europe/Lisbon",
+        duration_minutes: 60,
+        from: "2026-11-09T00:00:00.000Z",
+        to: "2026-11-16T00:00:00.000Z",
+        slots: [{ start: "2026-11-09T09:00:00.000Z", end: "2026-11-09T10:00:00.000Z" }],
+      });
+    });
+    const result = await client.bookingPages.slots("bkp_1", { duration: 60 });
+    expect(result.duration_minutes).toBe(60);
+  });
+
   test("slots sends GET /booking-pages/:id/slots with the window", async () => {
     const client = createClient((input, init) => {
       const url = new URL(String(input));
@@ -99,6 +206,7 @@ describe("BookingPages", () => {
       expect(url.pathname).toBe("/v1/booking-pages/bkp_1/slots");
       expect(url.searchParams.get("from")).toBe("2026-11-09T00:00:00Z");
       expect(url.searchParams.get("to")).toBe("2026-11-16T00:00:00Z");
+      expect(url.searchParams.has("duration")).toBe(false);
       return Response.json({
         object: "booking_page_slots",
         booking_page_id: "bkp_1",

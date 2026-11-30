@@ -18,7 +18,11 @@ export class ShipmailError extends Error {
   readonly status: number | undefined;
   readonly type: ErrorType | undefined;
   readonly requestId: string | undefined;
+  /** A stable code for this refusal, when the server gives one, such as `external_send_requires_review`. */
+  readonly code: string | undefined;
   readonly retryable: boolean;
+  readonly outcomeUnknown: boolean;
+  readonly retryAfter: number | undefined;
   /**
    * Why an organization owner must act, when they can lift this refusal in Shipmail. The error's
    * type and status stay what they were. See ERROR_RECOVERY_REASONS.
@@ -35,18 +39,28 @@ export class ShipmailError extends Error {
       readonly status?: number | undefined;
       readonly type?: ErrorType | undefined;
       readonly requestId?: string | undefined;
+      readonly code?: string | undefined;
       readonly retryable?: boolean | undefined;
+      readonly outcomeUnknown?: boolean | undefined;
+      readonly retryAfter?: number | undefined;
       readonly reason?: string | undefined;
       readonly actionUrl?: string | undefined;
       readonly limit?: ErrorLimit | undefined;
     },
   ) {
-    super(message);
+    super(
+      options?.outcomeUnknown
+        ? "Shipmail could not confirm the outcome. Check the original operation before submitting it again."
+        : message,
+    );
     this.name = "ShipmailError";
     this.status = options?.status;
     this.type = options?.type;
     this.requestId = options?.requestId;
+    this.code = options?.code;
     this.retryable = options?.retryable ?? false;
+    this.outcomeUnknown = options?.outcomeUnknown ?? false;
+    this.retryAfter = options?.retryAfter;
     this.reason = options?.reason;
     this.actionUrl = options?.actionUrl;
     this.limit = options?.limit;
@@ -61,11 +75,12 @@ export class AuthenticationError extends ShipmailError {
 }
 
 export class AuthorizationError extends ShipmailError {
-  constructor(message: string, requestId?: string, recovery?: ErrorRecovery) {
+  constructor(message: string, requestId?: string, recovery?: ErrorRecovery, code?: string) {
     super(message, {
       status: 403,
       type: "authorization_error",
       requestId,
+      code,
       retryable: false,
       ...recovery,
     });
@@ -120,20 +135,22 @@ export class NotFoundError extends ShipmailError {
 }
 
 export class RateLimitError extends ShipmailError {
-  readonly retryAfter: number | undefined;
-
   constructor(
     message: string,
-    options?: { readonly requestId?: string | undefined; readonly retryAfter?: number | undefined },
+    options?: {
+      readonly requestId?: string | undefined;
+      readonly retryAfter?: number | undefined;
+      readonly canRetry?: boolean | undefined;
+    },
   ) {
     super(message, {
       status: 429,
       type: "rate_limit_error",
       requestId: options?.requestId,
-      retryable: true,
+      retryable: options?.canRetry ?? true,
+      retryAfter: options?.retryAfter,
     });
     this.name = "RateLimitError";
-    this.retryAfter = options?.retryAfter;
   }
 }
 
@@ -152,8 +169,18 @@ export class ConflictError extends ShipmailError {
 }
 
 export class InternalServerError extends ShipmailError {
-  constructor(message: string, requestId?: string) {
-    super(message, { status: 500, type: "internal_error", requestId, retryable: true });
+  constructor(
+    message: string,
+    requestId?: string,
+    options?: ServerErrorContext & { readonly status?: number; readonly code?: string | undefined },
+  ) {
+    super(message, {
+      status: options?.status ?? 500,
+      type: "internal_error",
+      requestId,
+      code: options?.code,
+      ...serverErrorRetry(options),
+    });
     this.name = "InternalServerError";
   }
 }
@@ -181,8 +208,8 @@ export class ReconciliationRequiredError extends ShipmailError {
 }
 
 export class ConnectionError extends ShipmailError {
-  constructor(message: string) {
-    super(message, { retryable: true });
+  constructor(message: string, outcomeUnknown = false) {
+    super(message, serverErrorRetry({ outcomeUnknown }));
     this.name = "ConnectionError";
   }
 }
@@ -208,10 +235,25 @@ function readErrorLimit(value: ErrorLimit | undefined): ErrorLimit | undefined {
   return { resource: value.resource, used: value.used, limit: value.limit, scope: value.scope };
 }
 
+type ServerErrorContext = {
+  readonly canRetry?: boolean | undefined;
+  readonly outcomeUnknown?: boolean;
+  readonly retryAfter?: number | undefined;
+};
+
+function serverErrorRetry(context?: ServerErrorContext) {
+  return {
+    retryable: !context?.outcomeUnknown,
+    outcomeUnknown: context?.outcomeUnknown,
+    retryAfter: context?.retryAfter,
+  };
+}
+
 export function mapErrorFromResponse(
   status: number,
   body: ApiErrorBody,
   requestId?: string,
+  context?: ServerErrorContext,
 ): ShipmailError {
   const error = body.error;
   const rid = requestId ?? error.request_id;
@@ -221,12 +263,21 @@ export function mapErrorFromResponse(
     actionUrl: typeof error.action_url === "string" ? error.action_url : undefined,
   };
   const limit = readErrorLimit(error.limit);
+  const code = typeof error.code === "string" ? error.code : undefined;
+
+  if (context?.outcomeUnknown && error.type !== "internal_error") {
+    return new ShipmailError(error.message, {
+      status,
+      requestId: rid,
+      ...serverErrorRetry(context),
+    });
+  }
 
   switch (error.type) {
     case "authentication_error":
       return new AuthenticationError(error.message, rid);
     case "authorization_error":
-      return new AuthorizationError(error.message, rid, recovery);
+      return new AuthorizationError(error.message, rid, recovery, code);
     case "quota_exceeded":
       return new QuotaExceededError(error.message, rid, recovery, limit);
     case "validation_error":
@@ -238,19 +289,24 @@ export function mapErrorFromResponse(
     case "not_found":
       return new NotFoundError(error.message, rid);
     case "rate_limit_error":
-      return new RateLimitError(error.message, { requestId: rid, retryAfter: error.retry_after });
+      return new RateLimitError(error.message, {
+        requestId: rid,
+        retryAfter: context?.retryAfter ?? error.retry_after,
+        canRetry: context?.canRetry,
+      });
     case "conflict":
       return new ConflictError(error.message, rid, error.details);
     case "reconciliation_required":
       return new ReconciliationRequiredError(error.message, rid, error.message_id);
     case "internal_error":
-      return new InternalServerError(error.message, rid);
+      return new InternalServerError(error.message, rid, { ...context, status, code });
     default:
       return new ShipmailError(error.message, {
         status,
         type: error.type,
         requestId: rid,
-        retryable: status >= 500,
+        code,
+        ...(status >= 500 ? serverErrorRetry(context) : {}),
         ...recovery,
         limit,
       });

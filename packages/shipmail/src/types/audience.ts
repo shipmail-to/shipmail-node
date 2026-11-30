@@ -1,4 +1,5 @@
 import type { PaginationParams } from "./common.js";
+import type { NewsletterPublishTarget } from "./newsletter.js";
 
 export type MergeFields = Record<string, string | number | boolean | null>;
 
@@ -44,6 +45,22 @@ export type SubscriberSkipReason =
   | "manual"
   | "not_resubscribable_status";
 
+/**
+ * Why an add refused an address as invalid. `duplicate`: the address appears earlier in the same
+ * request. `typo`: a likely misspelled domain; `suggestion` holds the corrected address.
+ * `undeliverable`: Shipmail will not send to the address.
+ */
+export type SubscriberInvalidReason =
+  | "malformed"
+  | "duplicate"
+  | "role_address"
+  | "test_address"
+  | "disposable_domain"
+  | "typo"
+  | "spam_trap"
+  | "no_mail_domain"
+  | "undeliverable";
+
 export type SubscriberOutcome =
   | "created"
   | "updated"
@@ -83,12 +100,22 @@ export type Audience = {
   readonly feed_url: string | null;
   /** Whether new issues for this audience start with a View in browser link. */
   readonly view_in_browser_default: boolean;
+  /** Whether a new newsletter tracks opens and clicks when its creator omits track_engagement. */
+  readonly track_engagement_default: boolean;
+  /** Where new issues created in the dashboard go. Needs the website or feed on, or it is email. */
+  readonly publish_target_default: NewsletterPublishTarget;
+  /** Whether new issues created in the dashboard add UTM tags to their links. */
+  readonly add_utm_tags_default: boolean;
+  /** The feed title link new issues created in the dashboard start with, or null for none. */
+  readonly feed_entry_url_default: string | null;
   /** List cleanup: cold subscribers get one last-chance email instead of a newsletter. */
   readonly cleanup_enabled: boolean;
   /** Tracked newsletters ignored in a row before a subscriber counts as cold, from 2 to 100. */
   readonly cleanup_ignored_issues: number;
   /** Days without a sign of life before a subscriber counts as cold, from 30 to 3650. */
   readonly cleanup_inactive_days: number;
+  /** Whether a cold subscriber gets the last-chance email first, or turns dormant with no email. */
+  readonly cleanup_send_last_chance: boolean;
   /** The double opt-in confirmation email's wording, or null for the built-in wording. */
   readonly confirmation_email_copy: EmailCopy | null;
   /** The list-cleanup last-chance email's wording, or null for the built-in wording. */
@@ -141,9 +168,19 @@ export type UpdateAudienceParams = {
   readonly description?: string | null | undefined;
   /** Whether new issues for this audience start with a View in browser link. */
   readonly view_in_browser_default?: boolean | undefined;
+  /** Whether new newsletters track opens and clicks when their creator omits track_engagement. */
+  readonly track_engagement_default?: boolean | undefined;
+  /** Where new issues created in the dashboard go. Existing issues keep their own value. */
+  readonly publish_target_default?: NewsletterPublishTarget | undefined;
+  /** Whether new issues created in the dashboard add UTM tags to their links. */
+  readonly add_utm_tags_default?: boolean | undefined;
+  /** The http(s) feed title link new issues created in the dashboard start with; null clears it. */
+  readonly feed_entry_url_default?: string | null | undefined;
   readonly cleanup_enabled?: boolean | undefined;
   readonly cleanup_ignored_issues?: number | undefined;
   readonly cleanup_inactive_days?: number | undefined;
+  /** With list cleanup on, false makes a cold subscriber dormant with no last-chance email. */
+  readonly cleanup_send_last_chance?: boolean | undefined;
   /**
    * Replaces the confirmation email's wording; `null` or `{}` clears it. Adding or changing text
    * needs a paid plan and newsletter sending in good standing (403 otherwise).
@@ -176,11 +213,25 @@ export type AddSubscriberParams = {
 
 export type AddSubscribersBatchParams = {
   readonly subscribers: readonly AddSubscriberParams[];
+  /**
+   * Check the list without adding anyone: each row gets the outcome it would have, and nothing is
+   * written, charged or sent. It does not check the subscriber cap, the monthly add quota or the
+   * API key's welcome-recipient permission.
+   */
+  readonly dry_run?: boolean | undefined;
 };
 
 export type UpdateSubscriberParams = {
   readonly display_name?: string | null | undefined;
   readonly merge_fields?: MergeFields | undefined;
+};
+
+// organization (the default): no newsletter of the organization reaches the address again.
+// audience: the subscriber leaves this audience only, as an issue's unsubscribe link does.
+export type UnsubscribeScope = "organization" | "audience";
+
+export type UnsubscribeSubscriberParams = {
+  readonly scope?: UnsubscribeScope | undefined;
 };
 
 export type ResubscribeSubscriberParams = {
@@ -211,7 +262,14 @@ export type ConfirmationResend = {
 export type SubscriberResult =
   | {
       readonly email_address: string;
-      readonly outcome: Exclude<SubscriberOutcome, "skipped_not_mailable">;
+      readonly outcome: Exclude<SubscriberOutcome, "skipped_not_mailable" | "skipped_invalid">;
+    }
+  | {
+      readonly email_address: string;
+      readonly outcome: "skipped_invalid";
+      readonly reason: SubscriberInvalidReason;
+      /** The corrected address when `reason` is `typo`, otherwise null. */
+      readonly suggestion: string | null;
     }
   | {
       readonly email_address: string;
@@ -220,6 +278,8 @@ export type SubscriberResult =
     };
 
 export type AddSubscribersBatchResult = {
+  /** Present and true only for a dry run. */
+  readonly dry_run?: true | undefined;
   readonly results: readonly SubscriberResult[];
 };
 

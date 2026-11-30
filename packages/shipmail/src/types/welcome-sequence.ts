@@ -1,5 +1,13 @@
 import type { NewsletterBlock, NewsletterStylingMode } from "./newsletter.js";
 
+/**
+ * Which readers get a welcome email, judged when it comes due. `clicked`: readers who clicked a
+ * link in an earlier welcome email of the audience. `not_clicked`: readers who have not. `null`:
+ * everyone. A `not_clicked` step right after a `clicked` step goes to exactly the readers that step
+ * left out.
+ */
+export type WelcomeStepCondition = "clicked" | "not_clicked";
+
 export type WelcomeStep = {
   readonly object: "welcome_step";
   readonly id: string;
@@ -8,6 +16,7 @@ export type WelcomeStep = {
   readonly position: number;
   /** Minutes after the previous email, or after the subscribe for the first one. */
   readonly wait_minutes: number;
+  readonly condition: WelcomeStepCondition | null;
   readonly sender_identity_id: string | null;
   readonly subject: string | null;
   readonly preview_text: string | null;
@@ -46,6 +55,7 @@ export type CreateWelcomeStepParams = {
   /** The body as Markdown, converted to blocks on the server. Use instead of blocks. */
   readonly content_markdown?: string | undefined;
   readonly wait_minutes?: number | undefined;
+  readonly condition?: WelcomeStepCondition | null | undefined;
   readonly sender_identity_id?: string | undefined;
   readonly track_engagement?: boolean | undefined;
   readonly add_utm_tags?: boolean | undefined;

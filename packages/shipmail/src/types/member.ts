@@ -20,7 +20,17 @@ export type Member = {
   readonly name: string;
   readonly role: MemberRole;
   readonly mailbox_access: MemberMailboxAccess;
+  /**
+   * A Manage only Owner or Admin sets up domains, mailboxes and settings, cannot read mail, and
+   * holds no seat.
+   */
+  readonly manage_only: boolean;
   readonly created_at: string;
+};
+
+export type SetMemberManageOnlyParams = {
+  /** `true` switches to Manage only; `false` restores mail access, which takes a seat. */
+  readonly manage_only: boolean;
 };
 
 export type ListMembersParams = PaginationParams;
@@ -35,6 +45,8 @@ export type Invitation = {
   readonly mailbox_access: MemberMailboxAccess;
   /** Only a `member` can carry `editor`. */
   readonly newsletter_role: "editor" | null;
+  /** An Admin invited as Manage only joins without mail access and holds no seat. */
+  readonly manage_only: boolean;
   readonly created_at: string;
   readonly expires_at: string | null;
 };
@@ -48,6 +60,11 @@ export type InviteMemberParams = {
   readonly mailbox_ids?: readonly string[] | undefined;
   /** Only for the `member` role. */
   readonly newsletter_role?: "editor" | null | undefined;
+  /**
+   * Invite an Admin as Manage only. Requires `role` `admin`, `selected` access, no mailboxes and no
+   * newsletter role. Needs no free seat.
+   */
+  readonly manage_only?: boolean | undefined;
 };
 
 export type InvitationList = { readonly data: readonly Invitation[] };

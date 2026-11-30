@@ -1,3 +1,4 @@
+import { contentTypeForFilename } from "../content-type.js";
 import { Page } from "../pagination.js";
 import { ApiResource } from "../resource.js";
 import type {
@@ -18,6 +19,7 @@ import type {
   CreatedMailboxAppPassword,
   CreateInboxDraftParams,
   CreateInboxReplyDraftParams,
+  CreateMailboxAliasParams,
   CreateMailboxAppPasswordParams,
   CreateMailboxFolderParams,
   CreateMailboxForwardingParams,
@@ -38,6 +40,8 @@ import type {
   ListInboxThreadsParams,
   ListMailboxesParams,
   Mailbox,
+  MailboxAlias,
+  MailboxAliasList,
   MailboxAppPasswordList,
   MailboxDeliveryRouting,
   MailboxExport,
@@ -89,12 +93,13 @@ export class Mailboxes extends ApiResource {
     params: StageAttachmentParams,
     options?: MethodOptions,
   ): Promise<StagedAttachment> {
+    const contentType = params.content_type ?? contentTypeForFilename(params.filename);
     return this.client.request<StagedAttachment>({
       method: "POST",
       path: `/mailboxes/${encodeURIComponent(id)}/staged-attachments`,
       query: { filename: params.filename },
       rawBody: params.data,
-      contentType: params.content_type,
+      contentType,
       methodOptions: options,
     });
   }
@@ -249,6 +254,7 @@ export class Mailboxes extends ApiResource {
     });
   }
 
+  /** Check `search_index_incomplete` on live lists filtered by search_text, from, to, or subject. */
   listInboxMessages(
     id: string,
     params?: ListInboxMessagesParams,
@@ -271,6 +277,7 @@ export class Mailboxes extends ApiResource {
         limit: params?.limit,
         has_keyword: params?.has_keyword,
         not_keyword: params?.not_keyword,
+        unread: params?.unread,
       },
       methodOptions: options,
     });
@@ -314,6 +321,7 @@ export class Mailboxes extends ApiResource {
     });
   }
 
+  /** List thread attention states from the database, including during a search index rebuild. */
   listInboxThreads(
     id: string,
     params?: ListInboxThreadsParams,
@@ -324,6 +332,7 @@ export class Mailboxes extends ApiResource {
       path: `/mailboxes/${encodeURIComponent(id)}/inbox/threads`,
       query: {
         attention_state: params?.attention_state,
+        unread: params?.unread,
         sort_by: params?.sort_by,
         order: params?.order,
         after: params?.after,
@@ -480,15 +489,20 @@ export class Mailboxes extends ApiResource {
     id: string,
     threadId: string,
     draftId: string,
-    options?: MethodOptions & { readonly expectedContentSha256?: string | undefined },
+    options?: MethodOptions & {
+      readonly expectedContentSha256?: string | undefined;
+      readonly archive?: boolean | undefined;
+    },
   ): Promise<InboxReplyDraftSend> {
+    const expected = options?.expectedContentSha256;
+    const archive = options?.archive;
     return this.client.request<InboxReplyDraftSend>({
       method: "POST",
       path: `/mailboxes/${encodeURIComponent(id)}/inbox/threads/${encodeURIComponent(threadId)}/drafts/${encodeURIComponent(draftId)}/send`,
       body:
-        options?.expectedContentSha256 === undefined
+        expected === undefined && archive === undefined
           ? undefined
-          : { expected_content_sha256: options.expectedContentSha256 },
+          : { expected_content_sha256: expected, archive },
       methodOptions: options,
     });
   }
@@ -633,6 +647,35 @@ export class Mailboxes extends ApiResource {
       method: "PUT",
       path: `/mailboxes/${encodeURIComponent(id)}/rules`,
       body: params,
+      methodOptions: options,
+    });
+  }
+
+  listAliases(id: string, options?: MethodOptions): Promise<MailboxAliasList> {
+    return this.client.request<MailboxAliasList>({
+      method: "GET",
+      path: `/mailboxes/${encodeURIComponent(id)}/aliases`,
+      methodOptions: options,
+    });
+  }
+
+  createAlias(
+    id: string,
+    params: CreateMailboxAliasParams,
+    options?: MethodOptions,
+  ): Promise<MailboxAlias> {
+    return this.client.request<MailboxAlias>({
+      method: "POST",
+      path: `/mailboxes/${encodeURIComponent(id)}/aliases`,
+      body: params,
+      methodOptions: options,
+    });
+  }
+
+  deleteAlias(id: string, aliasId: string, options?: MethodOptions): Promise<void> {
+    return this.client.request<void>({
+      method: "DELETE",
+      path: `/mailboxes/${encodeURIComponent(id)}/aliases/${encodeURIComponent(aliasId)}`,
       methodOptions: options,
     });
   }

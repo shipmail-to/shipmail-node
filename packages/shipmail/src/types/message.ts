@@ -1,4 +1,5 @@
 import type {
+  ApiErrorBody,
   DataMode,
   EmailRecipientInput,
   MessageSource,
@@ -13,7 +14,11 @@ export type MessageRuleDisposition = {
   readonly stop_rule_id: string | null;
 };
 
+export type SendArchiveStatus = "not_requested" | "pending" | "done" | "failed" | "cancelled";
+
 export type Message = {
+  /** Archive status reported by reply endpoints. */
+  readonly archive?: SendArchiveStatus;
   readonly object: "message";
   readonly id: string;
   readonly mailbox_id: string;
@@ -24,6 +29,8 @@ export type Message = {
   readonly source_rfc_message_id: string | null;
   readonly delivered_rfc_message_id: string | null;
   readonly client_reference: string | null;
+  /** The `POST /messages/batch` request this message came from, or `null`. */
+  readonly batch_id: string | null;
   readonly metadata: Readonly<Record<string, string | number | boolean | null>>;
   readonly headers: readonly OutboundHeader[];
   readonly subject: string | null;
@@ -48,6 +55,66 @@ export type Message = {
   readonly created_at: string;
   readonly updated_at: string;
 };
+
+/**
+ * Returned with HTTP 202 instead of a `Message` when the API key holds email to outside addresses
+ * for review and a recipient is outside the organization's own domains. Nothing was sent: the
+ * email was saved as a draft in the sending mailbox, and a person reviews and sends it from
+ * Shipmail.
+ */
+export type HeldMessage = {
+  readonly object: "held_message";
+  readonly status: "held_for_review";
+  /** The draft the email was saved as, in the sending mailbox. */
+  readonly draft_id: string;
+  readonly mailbox_id: string;
+  /** The To, Cc and Bcc addresses outside the organization's own domains. */
+  readonly external_recipients: readonly string[];
+  /**
+   * The `client_reference` the send named. It is kept with the draft, with `metadata` and
+   * `track_reply`, and applied to the message a person sends from it.
+   */
+  readonly client_reference: string | null;
+  /** The `POST /messages/batch` request this hold came from, or `null`. */
+  readonly batch_id: string | null;
+};
+
+/** True when a send or reply was held for review as a draft instead of being sent. */
+export function isHeldMessage(value: MessageBatchItem): value is HeldMessage {
+  return value.object === "held_message";
+}
+
+/** A batch item that was refused. The other items of the batch were still processed. */
+export type MessageBatchItemError = {
+  readonly object: "error";
+  /** The item's position in the request's `messages` array. */
+  readonly index: number;
+  /** The HTTP status this item alone would have had. */
+  readonly status: number;
+  readonly error: ApiErrorBody["error"];
+};
+
+/** One result per batch item: sent or scheduled, held for review, or refused. */
+export type MessageBatchItem = Message | HeldMessage | MessageBatchItemError;
+
+export type MessageBatch = {
+  readonly object: "message_batch";
+  readonly batch_id: string;
+  /** One result per item, in request order. */
+  readonly data: readonly MessageBatchItem[];
+};
+
+export const MAX_MESSAGE_BATCH_SIZE = 50;
+
+export type SendMessageBatchParams = {
+  /** 1 to `MAX_MESSAGE_BATCH_SIZE` messages, each a `send` body. */
+  readonly messages: readonly SendMessageParams[];
+};
+
+/** True when a batch item was refused instead of being sent or held. */
+export function isMessageBatchItemError(value: MessageBatchItem): value is MessageBatchItemError {
+  return value.object === "error";
+}
 
 export type Attachment = {
   readonly filename: string;
@@ -101,7 +168,8 @@ type SendMessageCommonParams = {
   readonly mailbox_id?: string | undefined;
   /**
    * Sending mailbox: `hello@example.com` or `Acme Support <hello@example.com>`.
-   * For a transactional sender, pass the bare sender address. Shipmail adds its name and Reply-To.
+   * For a transactional sender, pass the bare sender address. Shipmail adds its name, and its
+   * Reply-To unless you set `reply_to`.
    */
   readonly from?: string | undefined;
   readonly to: readonly EmailRecipientInput[];
@@ -220,8 +288,22 @@ export type UpdateScheduledMessageParams = {
 
 export type ListMessagesParams = PaginationParams &
   (
-    | { readonly mailbox_id: string; readonly client_reference?: string | undefined }
-    | { readonly mailbox_id?: string | undefined; readonly client_reference: string }
+    | {
+        readonly mailbox_id: string;
+        readonly client_reference?: string | undefined;
+        readonly batch_id?: string | undefined;
+      }
+    | {
+        readonly mailbox_id?: string | undefined;
+        readonly client_reference: string;
+        readonly batch_id?: string | undefined;
+      }
+    | {
+        readonly mailbox_id?: string | undefined;
+        readonly client_reference?: string | undefined;
+        /** Messages sent by one `POST /messages/batch` request. */
+        readonly batch_id: string;
+      }
   );
 
 export type MessageAnalytics = {
@@ -261,9 +343,13 @@ export type MessageAnalyticsPage = {
 };
 
 export type ReplyToMessageParams = {
+  /** Archive the conversation after confirmed submission. Requires messages:write. */
+  readonly archive?: boolean | undefined;
   readonly html?: string | undefined;
   readonly text?: string | undefined;
   readonly to: readonly EmailRecipientInput[];
+  readonly attachments?: readonly Attachment[] | undefined;
+  readonly staged_attachment_ids?: readonly string[] | undefined;
   readonly cc?: readonly EmailRecipientInput[] | undefined;
   readonly bcc?: readonly EmailRecipientInput[] | undefined;
   readonly client_reference?: string | undefined;

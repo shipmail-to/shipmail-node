@@ -7,6 +7,7 @@ import type {
   InviteMemberParams,
   ListMembersParams,
   Member,
+  SetMemberManageOnlyParams,
 } from "../types/member.js";
 
 export class Members extends ApiResource {
@@ -55,6 +56,19 @@ export class Members extends ApiResource {
     return this.client.request<void>({
       method: "DELETE",
       path: `/members/invitations/${encodeURIComponent(id)}`,
+      methodOptions: options,
+    });
+  }
+
+  setManageOnly(
+    id: string,
+    params: SetMemberManageOnlyParams,
+    options?: MethodOptions,
+  ): Promise<Member> {
+    return this.client.request<Member>({
+      method: "PUT",
+      path: `/members/${encodeURIComponent(id)}/manage-only`,
+      body: params,
       methodOptions: options,
     });
   }

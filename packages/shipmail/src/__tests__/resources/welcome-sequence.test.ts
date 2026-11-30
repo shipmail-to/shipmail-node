@@ -11,6 +11,7 @@ const step: WelcomeStep = {
   audience_id: "aud_123",
   position: 1,
   wait_minutes: 0,
+  condition: null,
   sender_identity_id: "nwsid_1",
   subject: "Welcome",
   preview_text: null,
@@ -68,8 +69,12 @@ describe("audiences.welcomeSequence", () => {
       subject: "Welcome",
       content_markdown: "# Hi",
       wait_minutes: 60,
+      condition: "clicked",
     });
-    await client.audiences.welcomeSequence.updateStep("aud_123", "nwswstp_1", { wait_minutes: 0 });
+    await client.audiences.welcomeSequence.updateStep("aud_123", "nwswstp_1", {
+      wait_minutes: 0,
+      condition: null,
+    });
     const deleted = await client.audiences.welcomeSequence.deleteStep("aud_123", "nwswstp_1");
 
     expect(deleted.deleted).toBe(true);
@@ -83,12 +88,17 @@ describe("audiences.welcomeSequence", () => {
       {
         path: "/v1/audiences/aud_123/welcome-sequence/steps",
         method: "POST",
-        body: { subject: "Welcome", content_markdown: "# Hi", wait_minutes: 60 },
+        body: {
+          subject: "Welcome",
+          content_markdown: "# Hi",
+          wait_minutes: 60,
+          condition: "clicked",
+        },
       },
       {
         path: "/v1/audiences/aud_123/welcome-sequence/steps/nwswstp_1",
         method: "PATCH",
-        body: { wait_minutes: 0 },
+        body: { wait_minutes: 0, condition: null },
       },
       {
         path: "/v1/audiences/aud_123/welcome-sequence/steps/nwswstp_1",

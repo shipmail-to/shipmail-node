@@ -68,6 +68,34 @@ describe("verifyWebhook", () => {
     expect(event.event_id).toBe("evt_123");
   });
 
+  test("accepts HTTP header casing in a plain object", async () => {
+    const timestamp = currentTimestamp();
+    const event = await verifyWebhook(
+      validBody,
+      {
+        "X-Shipmail-Timestamp": String(timestamp),
+        "X-Shipmail-Signature": generateSignature(TEST_SECRET, timestamp, validBody),
+      },
+      TEST_SECRET,
+    );
+    expect(event.event_id).toBe("evt_123");
+  });
+
+  test("requires a configured secret and a finite tolerance", async () => {
+    const timestamp = currentTimestamp();
+    const headers = {
+      "x-shipmail-timestamp": String(timestamp),
+      "x-shipmail-signature": generateSignature(TEST_SECRET, timestamp, validBody),
+    };
+    await expectVerificationError(verifyWebhook(validBody, headers, ""), "Missing webhook secret");
+    await expectVerificationError(
+      verifyWebhook(validBody, headers, TEST_SECRET, {
+        toleranceInSeconds: NaN,
+      }),
+      "Invalid webhook timestamp tolerance",
+    );
+  });
+
   test("invalid signature throws WebhookVerificationError", async () => {
     const timestamp = currentTimestamp();
     const wrongSignature = generateSignature("wrong_secret", timestamp, validBody);

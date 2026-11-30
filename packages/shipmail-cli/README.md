@@ -6,6 +6,18 @@ Official command line interface for the Shipmail API.
 npx -y shipmail-cli --help
 ```
 
+## Agent skill
+
+Teach Claude Code, Codex and Cursor how to use Shipmail in the current project:
+
+```bash
+npx -y shipmail-cli skills install
+```
+
+It writes `.claude/skills/shipmail/SKILL.md` and `.agents/skills/shipmail/SKILL.md` from
+`https://shipmail.to/skill.md`. Add `--global` to install it in your home folder for every project.
+Run it again to update the skill.
+
 ## Authentication
 
 Sign in once through the browser, with no API key to copy:
@@ -37,6 +49,9 @@ You can also pass `--api-key` to any command. Use `SHIPMAIL_BASE_URL` or `--base
 # Check public API health
 shipmail status
 
+# Search the docs
+shipmail docs search "verify a domain" --limit 3
+
 # Create a domain, retrieve records, and verify DNS
 shipmail domains create example.com
 shipmail domains dns-records dom_123
@@ -47,7 +62,12 @@ shipmail domains verify dom_123
 shipmail mailboxes create --domain-id dom_123 --address hello --password-file ./mailbox-password.txt --display-name "Hello"
 shipmail mailboxes suspend mbx_123
 shipmail mailboxes resume mbx_123
+shipmail mailboxes alias-add mbx_123 --address sales
+shipmail mailboxes aliases mbx_123
+shipmail mailboxes alias-remove mbx_123 <alias-id>
 shipmail mailboxes forwarding-add mbx_123 --destination owner@example.net --recipient support@example.com
+shipmail mailboxes forwarding-add mbx_123 --destination accountant@example.net --rules-only
+shipmail mailboxes forwarding-add mbx_123 --destination accountant@example.net --skip-automated false
 shipmail mailboxes forwarding mbx_123
 shipmail mailboxes forwarding-remove mbx_123 fwd_123
 shipmail mailboxes rules mbx_123
@@ -66,6 +86,10 @@ shipmail messages send \
   --source-rfc-message-id '<crm-123@example.com>'
 
 shipmail messages list --client-reference crm-123
+
+# Up to 50 messages in one request, then who has not replied since a date
+shipmail messages send-batch --messages @batch.json --idempotency-key outreach-2026-11-12
+shipmail threads list --batch-id msgb_123 --attention-state waiting_on_them --before 2026-11-19T00:00:00Z
 shipmail messages analytics --updated-after 2026-07-01T00:00:00Z --limit 100
 shipmail messages reply msg_123 --to user@example.com --text "Thanks"
 
@@ -79,6 +103,11 @@ shipmail transactional-senders update txbind_123 --state disabled
 shipmail smtp-credentials create --from notifications@notify.example.com --name "Supabase Auth"
 shipmail smtp-credentials list --from notifications@notify.example.com
 shipmail smtp-credentials revoke smtpc_123
+
+# Attach local files (repeat --attach). Up to 7 MB in total they go inline; larger files are
+# staged through --mailbox-id first. Drafts and scheduled-messages update always stage them.
+shipmail messages send --mailbox-id mbx_123 --to customer@example.com --subject "Invoice" --text "Attached." --attach ./invoice.pdf --attach ./terms.pdf
+shipmail inbox compose-draft mbx_123 --to customer@example.com --subject "Invoice" --text "Attached." --attach ./invoice.pdf
 
 # Stage a raw file, then pass the returned sat_... ID when sending
 shipmail mailboxes stage-attachment mbx_123 ./invoice.pdf --content-type application/pdf
@@ -128,6 +157,8 @@ shipmail inbox compose-draft 550e8400-e29b-41d4-a716-446655440000 --to user@exam
 # Correct that draft; its id and review_url stay the same, and this never sends
 shipmail inbox update-compose-draft 550e8400-e29b-41d4-a716-446655440000 eml_123 --text "Corrected draft"
 shipmail inbox thread-attention 550e8400-e29b-41d4-a716-446655440000 thr_123 --done true --expected-version 8
+# Assign the conversation to a teammate (a member ID from `shipmail members list`), or --assign-to null
+shipmail inbox thread-attention 550e8400-e29b-41d4-a716-446655440000 thr_123 --assign-to mem_123
 shipmail inbox reply-message 550e8400-e29b-41d4-a716-446655440000 eml_123 --to user@example.com --text "Thanks"
 shipmail inbox reply-thread 550e8400-e29b-41d4-a716-446655440000 thr_123 --to user@example.com --text "Following up"
 
@@ -160,9 +191,12 @@ shipmail newsletter-assets upload ./hero.png --content-type image/png
 shipmail newsletter-assets upload ./demo.mp4 --content-type video/mp4 --thumbnail ./demo-poster.jpg
 shipmail newsletter-assets register-url https://cdn.shipmail.to/newsletter-images/org_123/hero.png
 
-# Welcome new readers with a sequence of emails
+# Welcome new readers with a sequence of emails. A --condition turns on click tracking for the
+# emails before it, since only tracked clicks count.
 shipmail audiences welcome add-step aud_123 --subject "Welcome" --markdown @welcome.md
 shipmail audiences welcome add-step aud_123 --subject "Our best posts" --markdown @day-3.md --wait-minutes 4320
+shipmail audiences welcome add-step aud_123 --subject "Glad you clicked" --markdown @day-5.md --wait-minutes 2880 --condition clicked
+shipmail audiences welcome add-step aud_123 --subject "In case you missed it" --markdown @day-5b.md --wait-minutes 2880 --condition not_clicked
 shipmail audiences welcome enable aud_123
 
 # Save a group of subscribers, then target it with segment_id
@@ -218,6 +252,23 @@ With `messages send --template`, the template supplies the subject and body, so 
 and `--template-version` pins a version instead of the published one. A send missing a required
 variable fails with HTTP 422 and prints each detail with its code, such as `missing_variable`.
 
+An API key can hold email to outside addresses for review. With such a key, `messages send` and
+`messages reply` to anyone outside your organization's domains send nothing: the email is saved as
+a draft in the sending mailbox, a person sends it from Shipmail, and the command prints
+`Held for review: saved as draft <id>. Outside recipients: ...` and exits 0. Add `--json` to print
+the raw `held_message` body instead. `--client-reference`, `--metadata` and `--track-reply true`
+are kept with the draft and applied when the person sends it; `--scheduled-at`, `--header` and
+transactional senders are refused.
+
+`messages send-batch --messages <JSON|@file>` takes a JSON array of 1 to 50 `messages send`
+bodies, and prints the batch id and one line per item: sent, held for review (not
+sent) or refused with its status and error. A refused item does not stop the others. Retrying with
+the same `--idempotency-key` keeps the batch id and never sends an item twice. `threads list` takes
+`--attention-state` (comma-separated: `needs_reply`, `waiting_on_them`, `done`, `follow_up_due`,
+`delivery_failed`, `no_action`), `--after` (inclusive) and `--before` (exclusive), which compare
+`attention_since` or the last message time when it has none, and `--batch-id`; with `--batch-id`,
+`--mailbox-id` may be left out. `inbox threads` takes the same `--attention-state` list.
+
 `newsletter-assets upload` uses a five-minute direct storage PUT, then calls the single-use
 completion URL. Video uploads require a JPEG poster through `--thumbnail`. `newsletter-assets list`
 includes current newsletter media storage usage and a `pagination.next_cursor` value in the JSON
@@ -236,15 +287,18 @@ Use repeatable `--header "Name: value"` flags for request headers. Use `--output
 ## Command Surface
 
 - `status`
+- `docs search "<query>" [--limit 1-10] [--json]`
+- `skills install [--global]`
 - `api <METHOD> <PATH>`
 - `domains list|search|create|get|verify|delete`
-- `mailboxes list|create|get|update|suspend|resume|forwarding|forwarding-add|forwarding-remove|app-passwords|folders|identities|stage-attachment|prepare-attachment-upload`
+- `mailboxes list|create|get|update|suspend|resume|aliases|alias-add|alias-remove|forwarding|forwarding-add|forwarding-remove|app-passwords|folders|identities|stage-attachment|prepare-attachment-upload`
 - `members list|get|invite`
 - `members invitations list|cancel`
 - `members mailboxes grant|revoke`
 - `inbox list|message|security-review|threads|thread|thread-state|draft|send-draft|reply-message|reply-thread|update|move`
 - `reply-scans create|status|results`
-- `messages send|list|analytics|get|reply` (test keys also support `--sandbox-outcome`)
+- `messages send|send-batch|list|analytics|get|reply` (test keys also support `--sandbox-outcome`)
+- `threads list`
 - `scheduled-messages list|get|update|cancel`
 - `mailboxes sandbox-inbound`
 - `webhooks list|create|update|test|deliveries|replay-delivery`
@@ -252,7 +306,7 @@ Use repeatable `--header "Name: value"` flags for request headers. Use `--output
 - `transactional-domains list|create|get|verify|delete`
 - `transactional-senders list|create|get|update`
 - `smtp-credentials list|create|revoke`
-- `suppressions add|list|remove|resubscribe` (`resubscribe <email> --consent-source text` lifts a newsletter opt-out)
+- `suppressions add|list|remove|remove-batch|resubscribe` (`remove-batch <email...>` removes up to 500 at once; `resubscribe <email> --consent-source text` lifts a newsletter opt-out)
 - `templates list|create|get|update|delete|publish|render|versions|version|restore` (`messages send --template` sends one)
 - `audiences list|create|get|update|delete`
 - `audiences feed get|update|rotate|revoke`

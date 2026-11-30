@@ -15,7 +15,8 @@ export type OrganizationAccess = {
     /** No subscription yet and the owner never had a trial. Checkout still confirms it. */
     readonly eligible: boolean;
   };
-  readonly mailboxes: { readonly limit: number; readonly used: number };
+  /** limit is null when the organization has no mailbox limit. */
+  readonly mailboxes: { readonly limit: number | null; readonly used: number };
   /** Newsletter sending is available. It is not during a trial. */
   readonly newsletters_allowed: boolean;
 };

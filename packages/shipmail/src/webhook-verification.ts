@@ -14,10 +14,10 @@ function getHeader(headers: WebhookHeaders | Headers, name: string): string | un
   if (headers instanceof Headers) {
     return headers.get(name) ?? undefined;
   }
-  return headers[name] ?? headers[name.toLowerCase()];
+  return Object.entries(headers).find(([key]) => key.toLowerCase() === name)?.[1];
 }
 
-async function signPayload(secret: string, timestamp: number, body: string): Promise<string> {
+async function signPayload(secret: string, timestamp: string, body: string): Promise<string> {
   const { createHmac } = await import("crypto");
   const payload = `v1=${timestamp}\n${body}`;
   return createHmac("sha256", secret).update(payload).digest("hex");
@@ -43,24 +43,31 @@ export async function verifyWebhook(
     throw new WebhookVerificationError("Missing X-Shipmail-Timestamp header");
   }
 
-  const timestamp = parseInt(timestampStr, 10);
-  if (isNaN(timestamp)) {
+  const timestamp = Number(timestampStr);
+  if (!/^\d+$/.test(timestampStr) || !Number.isSafeInteger(timestamp)) {
     throw new WebhookVerificationError("Invalid X-Shipmail-Timestamp header");
   }
 
   const tolerance = options?.toleranceInSeconds ?? DEFAULT_TOLERANCE_SECONDS;
+  if (!Number.isFinite(tolerance) || tolerance < 0) {
+    throw new WebhookVerificationError("Invalid webhook timestamp tolerance");
+  }
   const now = Math.floor(Date.now() / 1000);
   if (Math.abs(now - timestamp) > tolerance) {
     throw new WebhookVerificationError("Webhook timestamp is outside tolerance window");
   }
 
-  const expected = await signPayload(secret, timestamp, body);
+  if (!secret.trim()) throw new WebhookVerificationError("Missing webhook secret");
+  if (signature.length !== 64 || /[^a-f\d]/i.test(signature)) {
+    throw new WebhookVerificationError("Webhook signature verification failed");
+  }
+  const expected = await signPayload(secret, timestampStr, body);
 
   const { timingSafeEqual } = await import("crypto");
   const sigBuffer = Buffer.from(signature, "hex");
   const expectedBuffer = Buffer.from(expected, "hex");
 
-  if (sigBuffer.length !== expectedBuffer.length || !timingSafeEqual(sigBuffer, expectedBuffer)) {
+  if (!timingSafeEqual(sigBuffer, expectedBuffer)) {
     throw new WebhookVerificationError("Webhook signature verification failed");
   }
 

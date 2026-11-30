@@ -147,6 +147,18 @@ const forwarding = await shipmail.mailboxes.createForwarding("mbx_...", {
   destination: "owner@example.net",
   recipient: "support@example.com",
 });
+// Forwards nothing by itself: a rule with { type: "forward", forwarding_id } sends mail to it.
+const accountant = await shipmail.mailboxes.createForwarding("mbx_...", {
+  destination: "accountant@example.net",
+  rules_only: true,
+});
+// New destinations skip bounces and automatic replies. Send the same destination with
+// skip_automated: false to forward them too. The destination changes in place, with no new
+// confirmation; a pending one keeps its confirmation link.
+await shipmail.mailboxes.createForwarding("mbx_...", {
+  destination: "accountant@example.net",
+  skip_automated: false,
+});
 const forwardingList = await shipmail.mailboxes.listForwarding("mbx_...");
 await shipmail.mailboxes.deleteForwarding("mbx_...", forwarding.id);
 const appPassword = await shipmail.mailboxes.createAppPassword("mbx_...", {
@@ -289,6 +301,30 @@ await shipmail.messages.reply("msg_...", {
 });
 ```
 
+### Held for review
+
+An API key can hold email to outside addresses for review (`constraints.hold_external_sends` in
+`capabilities.get()`). For such a key, when any To, Cc or Bcc recipient is outside your
+organization's own domains, `messages.send`, `messages.reply` and `threads.reply` save the email as
+a draft in the sending mailbox and return a `HeldMessage` (HTTP 202) instead of a `Message`.
+Nothing was sent: a person reviews and sends the draft from Shipmail.
+
+```ts
+import { isHeldMessage } from "shipmail";
+
+const result = await shipmail.messages.send(params);
+if (isHeldMessage(result)) {
+  result.draft_id; // the draft waiting for review
+  result.external_recipients; // the outside addresses
+} else {
+  result.id; // the sent message
+}
+```
+
+Every other path that would email an outside address for such a key, including a send with
+`scheduled_at` or custom `headers`, throws an `AuthorizationError` with
+`code: "external_send_requires_review"`.
+
 ## Templates
 
 Store a subject and body with `{{key}}` variables, publish it, then send it by ID. A send uses the
@@ -377,7 +413,31 @@ await shipmail.smtpCredentials.revoke(credential.id);
 
 ## Scheduled messages and attachments
 
-Stage raw files up to 25 MB, then reference their opaque IDs from send or scheduled-update calls.
+On Node.js and Bun, `attachmentFromPath` from `shipmail/node` reads a file into an inline base64
+attachment. It takes the filename from the path and the content type from the extension
+(`application/octet-stream` when unknown); pass `filename` or `contentType` to override them. The
+whole email can be up to 10 MB, encoding included, which leaves about 7 MB for files. Inline
+attachments are the only ones a transactional sender takes. The main `shipmail` entry never imports
+`node:fs`, so browser bundles stay clean.
+
+```ts
+import { attachmentFromPath } from "shipmail/node";
+
+await shipmail.messages.send({
+  mailbox_id: "mbx_...",
+  to: ["customer@example.com"],
+  subject: "Invoice",
+  text: "Attached.",
+  attachments: [
+    await attachmentFromPath("./invoice.pdf"),
+    await attachmentFromPath("./export", { filename: "export.csv", contentType: "text/csv" }),
+  ],
+});
+```
+
+`contentTypeForFilename("invoice.pdf")`, from the same entry, returns the inferred type alone.
+
+For larger files, stage raw files up to 25 MB, then reference their opaque IDs from send or scheduled-update calls.
 The older base64 `attachments` field still works, but staged IDs avoid putting file bytes in JSON.
 
 ```ts
@@ -398,6 +458,7 @@ const scheduled = await shipmail.messages.send({
 });
 
 const pending = await shipmail.scheduledMessages.list();
+if (isHeldMessage(scheduled)) throw new Error("Held for review, not scheduled");
 const detail = await shipmail.scheduledMessages.get(scheduled.id);
 await shipmail.scheduledMessages.update(scheduled.id, {
   to: detail.to,
@@ -560,7 +621,7 @@ mailbox.rule_matched
 domain.verified
 domain.verification_failed
 domain.degraded
-org.reputation_warning
+org.reputation_warning   (deprecated, no longer sent)
 org.sending_throttled
 org.sending_suspended
 org.reputation_recovered
@@ -593,6 +654,8 @@ await shipmail.suppressions.list({ limit: 25 });
 await shipmail.suppressions.list({ scope: "marketing" }); // newsletter complaints only
 await shipmail.suppressions.list({ reason: "unsubscribe" }); // newsletter opt-outs only
 await shipmail.suppressions.remove("user@example.com");
+// Up to 500 at once: one result per address (removed, not_found, skipped_consent_opt_out, failed).
+await shipmail.suppressions.removeBatch({ emails: ["a@example.com", "b@example.com"] });
 // Lift a newsletter opt-out once the reader opted in again, even with no audience membership.
 await shipmail.suppressions.resubscribe("reader@example.com", {
   consent_source: "Replied to ask to rejoin",
@@ -904,6 +967,7 @@ try {
     err.status; // HTTP status
     err.type; // error type string
     err.requestId; // include this when contacting support
+    err.code; // stable refusal code when given, e.g. "external_send_requires_review"
     err.retryable;
   }
   throw err;
@@ -913,7 +977,7 @@ try {
 | Error                 | When                                                             |
 | --------------------- | ---------------------------------------------------------------- |
 | `AuthenticationError` | 401. Bad or missing API key.                                     |
-| `AuthorizationError`  | 403. Key lacks permission for the resource.                      |
+| `AuthorizationError`  | 403. Key lacks permission for the resource, or `code` says why.  |
 | `ValidationError`     | 400 or 422. See `details` for per-field errors.                  |
 | `NotFoundError`       | 404.                                                             |
 | `ConflictError`       | 409. Resource already exists or state conflict.                  |
@@ -927,6 +991,8 @@ try {
 The SDK retries eligible requests after connection errors, `429` responses, and retryable `5xx` errors. Automatic retries apply to `GET`, `HEAD`, and `OPTIONS`. Only POST, PATCH, and PUT mutations can retry, and they require an explicit `idempotencyKey` method option or an `Idempotency-Key` header. Reuse the same key for the same operation. DELETE requests and errors marked non-retryable are never retried.
 
 `maxRetries` defaults to 2 (up to 3 total attempts) and must be a non-negative integer. Set it to 0 to disable retries.
+
+Errors expose `outcomeUnknown` and `retryAfter`. If a write has an unknown outcome, check the original operation before submitting it again. Replay a supported write only with the same request and original idempotency key.
 
 A valid `Retry-After` header, in seconds or HTTP-date format, takes precedence over the rate-limit error body's `retry_after`. Otherwise, retries use exponential backoff with jitter. If the requested delay exceeds 60 seconds, the SDK returns the error without retrying automatically; schedule any later retry after that delay.
 

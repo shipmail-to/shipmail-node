@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { ShipmailClient } from "../../client.js";
+import { isHeldMessage } from "../../index.js";
 import type { PaginatedResponse } from "../../types/common.js";
 import type { Message } from "../../types/message.js";
 import type { Thread } from "../../types/thread.js";
@@ -25,6 +26,7 @@ const mockMessage: Message = {
   source_rfc_message_id: null,
   delivered_rfc_message_id: null,
   client_reference: null,
+  batch_id: null,
   metadata: {},
   headers: [],
   subject: "Test thread",
@@ -51,6 +53,7 @@ const mockMessage2: Message = {
   source_rfc_message_id: null,
   delivered_rfc_message_id: null,
   client_reference: null,
+  batch_id: null,
   metadata: {},
   headers: [],
   subject: "Re: Test thread",
@@ -78,6 +81,8 @@ const mockThread: Thread = {
   subject: "Re: Test thread",
   message_count: 2,
   latest_message: mockMessage2,
+  attention_state: "waiting_on_them",
+  attention_since: "2025-01-02T00:00:00Z",
   created_at: "2025-01-01T00:00:00Z",
   updated_at: "2025-01-02T00:00:00Z",
 };
@@ -124,6 +129,41 @@ describe("Threads", () => {
         cursor: "cur_abc",
         limit: 20,
       });
+    });
+
+    test("lists a batch's threads by reply state without a mailbox id", async () => {
+      const response: PaginatedResponse<Thread> = {
+        data: [mockThread],
+        pagination: { next_cursor: null, has_more: false },
+      };
+      const client = createClient((input) => {
+        const url = new URL(String(input));
+        expect(url.searchParams.has("mailbox_id")).toBe(false);
+        expect(url.searchParams.get("batch_id")).toBe("msgb_abc123");
+        expect(url.searchParams.get("attention_state")).toBe("waiting_on_them,follow_up_due");
+        expect(url.searchParams.get("before")).toBe("2025-01-09T00:00:00Z");
+        expect(url.searchParams.get("after")).toBe("2025-01-01T00:00:00Z");
+        return Response.json(response);
+      });
+
+      const result = await client.threads.list({
+        batch_id: "msgb_abc123",
+        attention_state: ["waiting_on_them", "follow_up_due"],
+        before: "2025-01-09T00:00:00Z",
+        after: "2025-01-01T00:00:00Z",
+      });
+      expect(result.data[0]?.attention_state).toBe("waiting_on_them");
+      expect(result.data[0]?.attention_since).toBe("2025-01-02T00:00:00Z");
+    });
+
+    test("sends a single attention_state as is", async () => {
+      const client = createClient((input) => {
+        const url = new URL(String(input));
+        expect(url.searchParams.getAll("attention_state")).toEqual(["needs_reply"]);
+        return Response.json({ data: [], pagination: { next_cursor: null, has_more: false } });
+      });
+
+      await client.threads.list({ mailbox_id: "mbx_456", attention_state: "needs_reply" });
     });
   });
 
@@ -183,8 +223,36 @@ describe("Threads", () => {
   });
 
   describe("reply", () => {
-    test("sends POST /threads/:id/reply with body", async () => {
+    test("returns a held message when the reply is held for review", async () => {
+      const client = createClient(() =>
+        Response.json(
+          {
+            object: "held_message",
+            status: "held_for_review",
+            draft_id: "drf_2",
+            mailbox_id: "mbx_456",
+            external_recipients: ["a@client.com", "b@client.com"],
+            client_reference: null,
+            batch_id: null,
+          },
+          { status: 202 },
+        ),
+      );
+
+      const result = await client.threads.reply("thr_789", {
+        mailbox_id: "mbx_456",
+        to: ["a@client.com", "b@client.com"],
+        text: "Thanks",
+      });
+
+      if (!isHeldMessage(result)) throw new Error("expected a held message");
+      expect(result.draft_id).toBe("drf_2");
+      expect(result.external_recipients).toEqual(["a@client.com", "b@client.com"]);
+    });
+
+    test("sends POST /threads/:id/reply with the archive option", async () => {
       const replyMessage: Message = {
+        archive: "pending",
         object: "message",
         id: "msg_125",
         mailbox_id: "mbx_456",
@@ -208,6 +276,7 @@ describe("Threads", () => {
         expect(new URL(String(input)).pathname).toBe("/v1/threads/thr_789/reply");
         const body = JSON.parse(init?.body as string);
         expect(body).toEqual({
+          archive: true,
           mailbox_id: "mbx_456",
           to: ["user@example.com"],
           html: "<p>Thanks for your message</p>",
@@ -216,10 +285,12 @@ describe("Threads", () => {
       });
 
       const message = await client.threads.reply("thr_789", {
+        archive: true,
         mailbox_id: "mbx_456",
         to: ["user@example.com"],
         html: "<p>Thanks for your message</p>",
       });
+      expect(message.archive).toBe("pending");
       expect(message.id).toBe("msg_125");
       expect(message.thread_id).toBe("thr_789");
       expect(message.conversation_id).toBe("thd_789");

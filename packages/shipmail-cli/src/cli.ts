@@ -3,14 +3,24 @@
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
-import { env as processEnv, exit, stderr, stdout } from "node:process";
+import { homedir } from "node:os";
+import { basename } from "node:path";
+import { cwd as processCwd, env as processEnv, exit, stderr, stdout } from "node:process";
 import { fileURLToPath } from "node:url";
 
 import {
+  type AddSubscriberParams,
   type AutomationDefinition,
   type AutomationStatus,
   BOOKING_LINK_STATUSES,
+  BOOKING_PAGE_FOLLOW_UP_MINUTES,
+  BOOKING_PAGE_QUESTION_TYPES,
+  BOOKING_PAGE_REMINDER_MINUTES,
   type BookingLinkRange,
+  type BookingPageDateOverride,
+  type BookingPageQuestionInput,
+  type BookingPageTimeInterval,
+  type BookingPageWeeklyInterval,
   type CalendarAvailabilityParams,
   CONFERENCING_PROVIDER_IDS,
   type ConferencingProviderId,
@@ -26,28 +36,41 @@ import {
   type DraftAttachmentSelection,
   type EmailCopy,
   type EmailRecipientInput,
+  type HeldMessage,
+  INBOX_THREAD_ATTENTION_STATES,
   type InviteMemberParams,
+  isHeldMessage,
+  isMessageBatchItemError,
   type ListCalendarEventsParams,
   type ListDeliveriesParams,
+  type ListMessagesParams,
   type ListSubscribersParams,
+  MAX_MESSAGE_BATCH_SIZE,
+  type MergeFields,
+  type Message,
+  type MessageBatch,
   NEWSLETTER_RECIPIENT_REASONS,
   NEWSLETTER_RECIPIENT_STATUSES,
   type NewsletterAssetContentType,
   type NewsletterAssetUpload,
   type NewsletterBlock,
+  type NewsletterFlowVersion,
   ReconciliationRequiredError,
   type Reminder,
   type ReplyToMessageParams,
+  type SaveNewsletterFlowEmailParams,
   type SegmentDefinition,
   type SendMessageParams,
   ShipmailClient,
   type ShipmailConfig,
   ShipmailError,
+  type UnsubscribeScope,
   type UpdateAudienceFeedParams,
   type UpdateAutomationParams,
   type UpdateBookingLinkParams,
   type UpdateBookingPageParams,
   type UpdateCalendarEventParams,
+  type UpdateInboxThreadAttentionParams,
   type UpdateMailboxDeliveryRoutingParams,
   type UpdateNewsletterParams,
   type UpdateScheduledMessageParams,
@@ -59,6 +82,8 @@ import {
   WEBHOOK_EVENT_TYPES,
   type WebhookEventType,
 } from "shipmail";
+import { contentTypeForFilename } from "shipmail/node";
+import { z } from "zod";
 
 import {
   type CredentialStore,
@@ -74,6 +99,7 @@ import {
   refreshLogin,
   revokeToken,
 } from "./oauth";
+import { installSkills, type SkillInstallResult } from "./skills";
 import { VERSION as CLI_VERSION } from "./version";
 
 type Output = {
@@ -90,6 +116,8 @@ type RunCliOptions = {
   readonly credentialStore?: CredentialStore | undefined;
   readonly openBrowser?: ((url: string) => void) | undefined;
   readonly loginTimeoutMs?: number | undefined;
+  readonly cwd?: string | undefined;
+  readonly homeDir?: string | undefined;
 };
 
 type Credential =
@@ -230,13 +258,24 @@ function getBoolean(options: ParsedArgs["options"], key: string): boolean | unde
   throw new CliUsageError(`--${key} must be true or false.`);
 }
 
-// The files a draft keeps after an update: kept ids first, then staged uploads. Without any of the
-// options the draft's files stay as they are.
-function draftAttachmentsParam(options: ParsedArgs["options"]): {
+function quoteHistoryParam(options: ParsedArgs["options"]): { quote_history?: boolean } {
+  const quoteHistory = getBoolean(options, "quote-history");
+  return quoteHistory === undefined ? {} : { quote_history: quoteHistory };
+}
+
+function skipAutomatedParam(options: ParsedArgs["options"]): { readonly skip_automated?: boolean } {
+  const value = getBoolean(options, "skip-automated");
+  return value === undefined ? {} : { skip_automated: value };
+}
+
+function draftAttachmentsParam(
+  options: ParsedArgs["options"],
+  attachedIds: readonly string[] = [],
+): {
   readonly attachments?: readonly DraftAttachmentSelection[];
 } {
   const keep = getStringList(options, "keep-attachment");
-  const staged = getStringList(options, "staged-attachment-id");
+  const staged = [...getStringList(options, "staged-attachment-id"), ...attachedIds];
   const clear = getBoolean(options, "clear-attachments") === true;
   if (clear && (keep.length > 0 || staged.length > 0)) {
     throw new CliUsageError("--clear-attachments cannot be combined with other file options.");
@@ -246,6 +285,113 @@ function draftAttachmentsParam(options: ParsedArgs["options"]): {
     attachments: [
       ...keep.map((id) => ({ id })),
       ...staged.map((stagedId) => ({ staged_attachment_id: stagedId })),
+    ],
+  };
+}
+
+const INLINE_ATTACHMENT_BYTES = 7 * 1024 * 1024;
+
+type AttachFile = {
+  readonly filename: string;
+  readonly contentType: string;
+  readonly data: Buffer;
+};
+
+async function readAttachFiles(options: ParsedArgs["options"]): Promise<readonly AttachFile[]> {
+  const value = optionValue(options, "attach");
+  if (value === undefined) return [];
+  const paths = isStringArray(value) ? value : [value];
+  return Promise.all(
+    paths.map(async (path) => {
+      if (typeof path !== "string" || path === "true") {
+        throw new CliUsageError("--attach needs a file path.");
+      }
+      const filename = basename(path);
+      return {
+        filename,
+        contentType: contentTypeForFilename(filename),
+        data: await readFile(realpathSync(path)),
+      };
+    }),
+  );
+}
+
+async function stageAttachFiles(
+  client: ShipmailClient,
+  mailboxId: string,
+  files: readonly AttachFile[],
+): Promise<readonly string[]> {
+  const ids: string[] = [];
+  for (const file of files) {
+    const staged = await client.mailboxes.stageAttachment(mailboxId, {
+      filename: file.filename,
+      data: file.data,
+      content_type: file.contentType,
+    });
+    ids.push(staged.id);
+  }
+  return ids;
+}
+
+async function stageAttachOption(
+  client: ShipmailClient,
+  mailboxId: string | (() => Promise<string>),
+  options: ParsedArgs["options"],
+): Promise<readonly string[]> {
+  const files = await readAttachFiles(options);
+  if (files.length === 0) return [];
+  if (getBoolean(options, "clear-attachments") === true) {
+    throw new CliUsageError("--clear-attachments cannot be combined with other file options.");
+  }
+  return stageAttachFiles(
+    client,
+    typeof mailboxId === "string" ? mailboxId : await mailboxId(),
+    files,
+  );
+}
+
+function withStagedIds(
+  options: ParsedArgs["options"],
+  attachedIds: readonly string[],
+): { readonly staged_attachment_ids?: readonly string[] } {
+  const ids = [...getStringList(options, "staged-attachment-id"), ...attachedIds];
+  return ids.length > 0 ? { staged_attachment_ids: ids } : {};
+}
+
+async function attachToSend<
+  T extends { readonly staged_attachment_ids?: readonly string[] | undefined },
+>(
+  client: ShipmailClient,
+  params: T,
+  options: ParsedArgs["options"],
+  resolveMailboxId: () => string | undefined | Promise<string | undefined>,
+): Promise<T & Pick<ReplyToMessageParams, "attachments" | "staged_attachment_ids">> {
+  const files = await readAttachFiles(options);
+  if (files.length === 0) return params;
+  const total = files.reduce((sum, file) => sum + file.data.byteLength, 0);
+  if (!params.staged_attachment_ids?.length && total <= INLINE_ATTACHMENT_BYTES) {
+    return {
+      ...params,
+      attachments: files.map((file) => ({
+        filename: file.filename,
+        content: file.data.toString("base64"),
+        content_type: file.contentType,
+      })),
+    };
+  }
+  const mailboxId = await resolveMailboxId();
+  if (!mailboxId) {
+    throw new CliUsageError(
+      params.staged_attachment_ids?.length
+        ? "--attach with --staged-attachment-id stages the files, which needs --mailbox-id."
+        : "Files over 7 MB in total are staged, which needs --mailbox-id. A transactional sender takes inline files only, up to 10 MB per email with encoding.",
+    );
+  }
+  return {
+    ...params,
+    staged_attachment_ids: [
+      ...(params.staged_attachment_ids ?? []),
+      ...(await stageAttachFiles(client, mailboxId, files)),
     ],
   };
 }
@@ -265,7 +411,6 @@ function getStringList(options: ParsedArgs["options"], key: string): readonly st
   return splitValues(value);
 }
 
-// Repeatable key=value flags. Unlike getStringList, values keep their commas.
 function getKeyValues(
   options: ParsedArgs["options"],
   key: string,
@@ -338,13 +483,10 @@ function isFresh(login: StoredLogin): boolean {
   return login.expiresAt - Date.now() > REFRESH_MARGIN_MS;
 }
 
-// Every refresh issues a new access token, so the access token identifies a login's generation.
 function sameGeneration(a: StoredLogin, b: StoredLogin): boolean {
   return a.accessToken === b.accessToken && a.refreshToken === b.refreshToken;
 }
 
-// A refresh rotates the refresh token, so refreshes run under the store's lock: a second process
-// waits, then finds the login the first one saved instead of spending the rotated token.
 async function freshLogin(
   stored: StoredLogin,
   store: CredentialStore,
@@ -357,9 +499,6 @@ async function freshLogin(
     if (isFresh(current)) return current;
     try {
       const refreshed = await refreshLogin(current, fetchFn);
-      // Save only over the login that was refreshed. If another process replaced it meanwhile (a
-      // new shipmail login, for example), this command finishes with its own tokens and leaves the
-      // newer login alone, so a slow refresh can never bring back an older account.
       const latest = await store.read(stored.baseUrl);
       if (latest && sameGeneration(latest, current)) await store.write(refreshed);
       return refreshed;
@@ -381,7 +520,6 @@ async function freshLogin(
   });
 }
 
-// --api-key, then SHIPMAIL_API_KEY, then the login saved by shipmail login.
 async function resolveCredential(parsed: ParsedArgs, options: RunCliOptions): Promise<Credential> {
   const env = cliEnv(options);
   const key = apiKey(parsed, env);
@@ -405,7 +543,6 @@ async function resolveCredential(parsed: ParsedArgs, options: RunCliOptions): Pr
   };
 }
 
-// The organization header applies to OAuth logins only. An API key belongs to one organization.
 function organizationHeader(credential: Credential): Record<string, string> {
   return credential.kind === "oauth" && credential.organizationId
     ? { "X-Shipmail-Organization": credential.organizationId }
@@ -442,6 +579,26 @@ async function runLogin(parsed: ParsedArgs, options: RunCliOptions, out: Output)
     ? ` Default organization: ${stored.organizationId}.`
     : "";
   out.write(`Signed in to ${new URL(base).origin}.${organization}\n`);
+}
+
+const SKILL_STATUS_LABELS = {
+  installed: "Installed",
+  updated: "Updated",
+  unchanged: "Up to date",
+} as const satisfies Readonly<Record<SkillInstallResult["status"], string>>;
+
+async function runSkills(parsed: ParsedArgs, options: RunCliOptions, out: Output): Promise<void> {
+  if (parsed.positional[1] !== "install") throw new CliUsageError("Unknown skills command.");
+  const global = getBoolean(parsed.options, "global") ?? false;
+  const root = global ? (options.homeDir ?? homedir()) : (options.cwd ?? processCwd());
+  const results = await installSkills({ root, fetch: options.fetch ?? fetch });
+  for (const result of results)
+    out.write(`${SKILL_STATUS_LABELS[result.status]}: ${result.path}\n`);
+  out.write(
+    global
+      ? "Every Claude Code, Codex and Cursor session on this computer can now use Shipmail.\n"
+      : "Claude Code, Codex and Cursor can now use Shipmail in this project. Commit the files to share them.\n",
+  );
 }
 
 async function runLogout(parsed: ParsedArgs, options: RunCliOptions, out: Output): Promise<void> {
@@ -485,6 +642,66 @@ function writeJson(out: Output, value: unknown): void {
   out.write(`${JSON.stringify(value, null, 2)}\n`);
 }
 
+function writeSendResult(
+  out: Output,
+  result: Message | HeldMessage,
+  options: ParsedArgs["options"],
+): void {
+  if (isHeldMessage(result) && getBoolean(options, "json") !== true) {
+    out.write(
+      `Held for review: saved as draft ${result.draft_id}. Outside recipients: ${result.external_recipients.join(", ")}\n`,
+    );
+    return;
+  }
+  writeJson(out, result);
+}
+
+function writeBatchResult(out: Output, batch: MessageBatch, options: ParsedArgs["options"]): void {
+  if (getBoolean(options, "json") === true) {
+    writeJson(out, batch);
+    return;
+  }
+  out.write(`Batch ${batch.batch_id}: ${batch.data.length} items\n`);
+  for (const [index, item] of batch.data.entries()) {
+    if (isMessageBatchItemError(item)) {
+      out.write(`${index} refused ${item.status} ${item.error.type}: ${item.error.message}\n`);
+    } else if (isHeldMessage(item)) {
+      out.write(
+        `${index} held for review, not sent: draft ${item.draft_id}. Outside recipients: ${item.external_recipients.join(", ")}\n`,
+      );
+    } else {
+      out.write(`${index} ${item.status} ${item.id}\n`);
+    }
+  }
+}
+
+function isSendMessageParams(value: unknown): value is SendMessageParams {
+  return (
+    isJsonObject(value) &&
+    Array.isArray(value["to"]) &&
+    (typeof value["subject"] === "string" || isJsonObject(value["template"]))
+  );
+}
+
+async function readBatchMessages(value: string | undefined): Promise<SendMessageParams[]> {
+  const parsed = await readJsonInput(value);
+  if (!Array.isArray(parsed) || parsed.length === 0 || parsed.length > MAX_MESSAGE_BATCH_SIZE) {
+    throw new CliUsageError(
+      `--messages must be a JSON array of 1 to ${MAX_MESSAGE_BATCH_SIZE} messages send bodies.`,
+    );
+  }
+  const messages: SendMessageParams[] = [];
+  for (const [index, message] of parsed.entries()) {
+    if (!isSendMessageParams(message)) {
+      throw new CliUsageError(
+        `--messages[${index}] must be a messages send body with "to" and "subject" or "template".`,
+      );
+    }
+    messages.push(message);
+  }
+  return messages;
+}
+
 async function readJsonInput(value: string | undefined): Promise<unknown> {
   if (value === undefined) return undefined;
   const raw = value.startsWith("@") ? await readFile(value.slice(1), "utf8") : value;
@@ -505,7 +722,6 @@ function isJsonObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-// Checks the shape the CLI can see; the API validates each block's fields.
 function isNewsletterBlock(value: unknown): value is NewsletterBlock {
   return (
     isJsonObject(value) &&
@@ -514,7 +730,6 @@ function isNewsletterBlock(value: unknown): value is NewsletterBlock {
   );
 }
 
-// Checks the envelope; the API validates the trigger, conditions and actions.
 function isAutomationDefinition(value: unknown): value is AutomationDefinition {
   if (!isJsonObject(value) || !isJsonObject(value["trigger"]) || !isJsonObject(value["scope"])) {
     return false;
@@ -560,7 +775,6 @@ async function readNewsletterBlocks(
   return parsed;
 }
 
-// --markdown takes text or @file, like --body-html.
 async function readNewsletterMarkdown(options: ParsedArgs["options"]): Promise<string | undefined> {
   const input = getString(options, "markdown");
   if (input === undefined) return undefined;
@@ -582,11 +796,12 @@ function parseArchiveVisibility(
 
 function parsePublishTarget(
   options: ParsedArgs["options"],
+  key = "publish-target",
 ): CreateNewsletterParams["publish_target"] | undefined {
-  const value = getString(options, "publish-target");
+  const value = getString(options, key);
   if (value === undefined) return undefined;
   if (value === "email_and_website" || value === "email" || value === "website") return value;
-  throw new CliUsageError("--publish-target must be email_and_website, email or website.");
+  throw new CliUsageError(`--${key} must be email_and_website, email or website.`);
 }
 
 function parseStylingMode(
@@ -598,7 +813,16 @@ function parseStylingMode(
   throw new CliUsageError("--styling-mode must be styled or plain.");
 }
 
-// Checks the envelope; the API validates each rule.
+function parseWelcomeCondition(
+  options: ParsedArgs["options"],
+): UpdateWelcomeStepParams["condition"] {
+  const value = getString(options, "condition");
+  if (value === undefined) return undefined;
+  if (value === "everyone") return null;
+  if (value === "clicked" || value === "not_clicked") return value;
+  throw new CliUsageError("--condition must be clicked, not_clicked or everyone.");
+}
+
 function isSegmentDefinition(value: unknown): value is SegmentDefinition {
   return (
     isJsonObject(value) &&
@@ -637,8 +861,6 @@ function isEmailCopy(value: unknown): value is EmailCopy {
   return true;
 }
 
-// --confirmation-email-copy '{"en":{"subject":"...","message":"..."}}' or @file.json; null clears
-// it. The API applies the wording rules.
 async function emailCopyOption(
   options: ParsedArgs["options"],
   name: string,
@@ -728,7 +950,6 @@ async function newsletterCreateParams(
   };
 }
 
-// --subject-b "..." tests a second subject; --clear-subject-b ends the test.
 function subjectTestParams(options: ParsedArgs["options"]): {
   readonly subject_b?: string | null;
   readonly subject_test_percent?: number;
@@ -866,6 +1087,30 @@ async function rawApiRequest(
   return response;
 }
 
+async function runDocsSearch(
+  parsed: ParsedArgs,
+  options: RunCliOptions,
+  out: Output,
+): Promise<void> {
+  if (parsed.positional[1] !== "search") {
+    throw new CliUsageError('Use shipmail docs search "<query>".');
+  }
+  const q = requirePositional(parsed.positional, 2, "query");
+  const limit = getNumber(parsed.options, "limit");
+  const client = await createClient(parsed, options);
+  const result = await client.docs.search({ q, ...(limit !== undefined ? { limit } : {}) });
+  if (getBoolean(parsed.options, "json")) {
+    writeJson(out, result);
+    return;
+  }
+  if (result.data.length === 0) {
+    out.write("No matching docs.\n");
+  }
+  for (const { title, heading, url } of result.data) {
+    out.write(`${title}${heading ? ` · ${heading}` : ""}\n${url}\n`);
+  }
+}
+
 async function writeRawResponse(
   parsed: ParsedArgs,
   io: { stdout: Output },
@@ -899,6 +1144,8 @@ Usage:
   shipmail login [--no-browser] [--organization org_...]
   shipmail logout
   shipmail status
+  shipmail docs search "<query>" [--limit 1-10] [--json]
+  shipmail skills install [--global]  (adds the Shipmail skill for Claude Code, Codex and Cursor)
   shipmail capabilities
   shipmail organization access
   shipmail organization get
@@ -916,6 +1163,7 @@ Usage:
   shipmail domains search <keyword>
   shipmail domains create <name>
   shipmail domains get <id>
+  shipmail domains update <id> [--public-name "Example"] [--catch-all-mailbox-id <id>|none]
   shipmail domains dns-records <id>
   shipmail domains health <id> [--json]
   shipmail domains verify <id>
@@ -936,8 +1184,11 @@ Usage:
   shipmail mailboxes folders <id>
   shipmail mailboxes identities <id>
   shipmail mailboxes rules <id>
+  shipmail mailboxes aliases <id>
+  shipmail mailboxes alias-add <id> --address sales [--domain-id dom] [--idempotency-key key]
+  shipmail mailboxes alias-remove <id> <alias-id>
   shipmail mailboxes forwarding <id>
-  shipmail mailboxes forwarding-add <id> --destination owner@example.com [--sender newsletter@example.com] [--recipient support@example.com]
+  shipmail mailboxes forwarding-add <id> --destination owner@example.com [--sender newsletter@example.com] [--recipient support@example.com] [--rules-only] [--skip-automated true|false]
   shipmail mailboxes forwarding-remove <id> <forwarding-id>
   shipmail mailboxes delivery-routing <id>
   shipmail mailboxes delivery-routing-set <id> --mode keep|fixed|round-robin [--destination-mailbox-id mbx_...] [--fallback-mailbox-id mbx_...]
@@ -947,41 +1198,45 @@ Usage:
   shipmail members list [--limit 25] [--cursor cur]
   shipmail members get <id>
   shipmail members invitations list
-  shipmail members invite <email> --role admin|member [--all-mailboxes] [--mailbox <mailbox-id> ...] [--newsletter-editor] [--idempotency-key key]
+  shipmail members invite <email> --role admin|member [--all-mailboxes] [--mailbox <mailbox-id> ...] [--newsletter-editor] [--manage-only] [--idempotency-key key]
   shipmail members invitations cancel <invitation-id>
   shipmail members mailboxes grant <member-id> <mailbox-id>
   shipmail members mailboxes revoke <member-id> <mailbox-id>
-  shipmail inbox list <mailbox-id> [--folder-role inbox] [--search text] [--from text] [--to text] [--subject text] [--has-attachment [true|false]] [--after ISO] [--before ISO] [--limit 25] [--cursor cur]
+  shipmail members manage-only <member-id> on|off
+  shipmail inbox list <mailbox-id> [--folder-role inbox] [--search text] [--from text] [--to text] [--subject text] [--has-attachment [true|false]] [--unread [true|false]] [--after ISO] [--before ISO] [--limit 25] [--cursor cur]
   shipmail inbox message <mailbox-id> <message-id>
   shipmail inbox raw <mailbox-id> <message-id> [--output message.eml]  (the stored message as .eml; --output keeps the exact bytes)
   shipmail inbox security-review <mailbox-id> <message-id> --reason "Reviewed" --expected-content-sha256 HASH
-  shipmail inbox threads <mailbox-id> [--attention-state needs_reply] [--after ISO] [--before ISO] [--limit 25] [--cursor cur]
+  shipmail inbox threads <mailbox-id> [--attention-state needs_reply[,follow_up_due]] [--unread [true|false]] [--after ISO] [--before ISO] [--limit 25] [--cursor cur]
+  During an index rebuild, inbox list can report search_index_incomplete with --search, --from, --to, or --subject.
   shipmail inbox thread <mailbox-id> <thread-id>
-  shipmail inbox thread-attention <mailbox-id> <thread-id> --done true --expected-version 3
-  shipmail inbox draft <mailbox-id> <thread-id> --expected-version 3 (--text "Hello" | --html "<p>Hello</p>") [--reply-mode reply_all] [--staged-attachment-id sat_...]
-  shipmail inbox compose-draft <mailbox-id> --to user@example.com [--cc ...] [--bcc ...] [--subject "Hi"] (--text "Hello" | --html "<p>Hello</p>") [--staged-attachment-id sat_...] [--idempotency-key key]  (saves a new message to Drafts; never sends)
+  shipmail inbox thread-attention <mailbox-id> <thread-id> (--done true | --follow-up-at ISO|null) --expected-version 3, or --assign-to mem_...|null alone
+  shipmail inbox draft <mailbox-id> <thread-id> --expected-version 3 (--text "Hello" | --html "<p>Hello</p>") [--reply-mode reply_all] [--quote-history [true|false]] [--attach file ...] [--staged-attachment-id sat_...]  (answers in the conversation; --quote-history quotes the earlier message at send)
+  shipmail inbox compose-draft <mailbox-id> --to user@example.com [--cc ...] [--bcc ...] [--subject "Hi"] (--text "Hello" | --html "<p>Hello</p>") [--attach file ...] [--staged-attachment-id sat_...] [--idempotency-key key]  (saves a new message to Drafts; never sends)
   shipmail inbox get-compose-draft <mailbox-id> <draft-id>
-  shipmail inbox update-compose-draft <mailbox-id> <draft-id> [--to ...] [--cc ...] [--bcc ...] [--subject "Hi"] [--text "Hello" | --html "<p>Hello</p>"] [--keep-attachment id ...] [--staged-attachment-id sat_...] [--clear-attachments]  (corrects a saved draft; never sends)
+  shipmail inbox update-compose-draft <mailbox-id> <draft-id> [--to ...] [--cc ...] [--bcc ...] [--subject "Hi"] [--text "Hello" | --html "<p>Hello</p>"] [--keep-attachment id ...] [--attach file ...] [--staged-attachment-id sat_...] [--clear-attachments]  (corrects a saved draft; never sends)
   shipmail inbox delete-compose-draft <mailbox-id> <draft-id>
   shipmail inbox drafts <mailbox-id> <thread-id>
   shipmail inbox get-draft <mailbox-id> <thread-id> <draft-id>
-  shipmail inbox update-draft <mailbox-id> <thread-id> <draft-id> [--text "Hello" | --html "<p>Hello</p>"] [--keep-attachment id ...] [--staged-attachment-id sat_...] [--clear-attachments]  (the new body replaces the old one)
+  shipmail inbox update-draft <mailbox-id> <thread-id> <draft-id> [--text "Hello" | --html "<p>Hello</p>"] [--keep-attachment id ...] [--attach file ...] [--staged-attachment-id sat_...] [--clear-attachments] [--quote-history true|false]  (the new body replaces the old one)
   shipmail inbox delete-draft <mailbox-id> <thread-id> <draft-id>
-  shipmail inbox send-draft <mailbox-id> <thread-id> <draft-id> [--expected-content-sha256 hash]
-  shipmail inbox reply-message <mailbox-id> <message-id> --to user@example.com [--cc ...] [--bcc ...] (--text "Hello" | --html "<p>Hello</p>") [--track-reply true|false] [--add-signature]
-  shipmail inbox reply-thread <mailbox-id> <thread-id> --to user@example.com [--cc ...] [--bcc ...] (--text "Hello" | --html "<p>Hello</p>") [--track-reply true|false] [--add-signature]
+  shipmail inbox send-draft <mailbox-id> <thread-id> <draft-id> [--expected-content-sha256 hash] [--archive]
+  shipmail inbox reply-message <mailbox-id> <message-id> --to user@example.com [--attach <file> ...] [--staged-attachment-id <id> ...] [--cc ...] [--bcc ...] (--text "Hello" | --html "<p>Hello</p>") [--track-reply true|false] [--add-signature] [--archive]
+  shipmail inbox reply-thread <mailbox-id> <thread-id> --to user@example.com [--attach <file> ...] [--staged-attachment-id <id> ...] [--cc ...] [--bcc ...] (--text "Hello" | --html "<p>Hello</p>") [--track-reply true|false] [--add-signature] [--archive]
   shipmail inbox update <mailbox-id> <message-id> [--read true] [--starred false]
   shipmail inbox move <mailbox-id> <message-id> (--target-role archive | --target-folder-id fld)
-  shipmail messages send (--mailbox-id mbx | --from 'Acme Support <hello@example.com>') --to user@example.com --subject "Hi" --text "Hello" [--track-reply true|false] [--add-signature] [--sandbox-outcome delivered|bounced|complained] [--client-reference crm-123] [--metadata JSON|@file] [--source-rfc-message-id '<crm-123@example.com>'] [--header 'X-CRM-ID: 123']
+  shipmail messages send (--mailbox-id mbx | --from 'Acme Support <hello@example.com>') --to user@example.com --subject "Hi" --text "Hello" [--attach file ...] [--track-reply true|false] [--add-signature] [--sandbox-outcome delivered|bounced|complained] [--client-reference crm-123] [--metadata JSON|@file] [--source-rfc-message-id '<crm-123@example.com>'] [--header 'X-CRM-ID: 123'] [--json]
   shipmail messages send (--mailbox-id mbx | --from hello@example.com) --to user@example.com --template tpl_... [--template-version 2] [--var name=Ada ...]
-  shipmail messages list (--mailbox-id mbx | --client-reference crm-123) [--limit 25] [--cursor cur]
+  shipmail messages send-batch --messages JSON|@batch.json [--idempotency-key key] [--json]  (a JSON array of up to 50 messages send bodies; prints one line per item)
+  shipmail messages list (--mailbox-id mbx | --client-reference crm-123 | --batch-id msgb_...) [--limit 25] [--cursor cur]
   shipmail messages analytics [--updated-after ISO] [--updated-before ISO] [--limit 100] [--cursor cur]
   shipmail messages get <message-id>
-  shipmail messages reply <message-id> --to user@example.com [--cc ...] [--bcc ...] (--text "Hello" | --html "<p>Hello</p>") [--track-reply true|false] [--add-signature] [--client-reference crm-reply-123]
+  shipmail messages reply <message-id> --to user@example.com [--attach <file> ...] [--staged-attachment-id <id> ...] [--cc ...] [--bcc ...] (--text "Hello" | --html "<p>Hello</p>") [--track-reply true|false] [--add-signature] [--client-reference crm-reply-123] [--json] [--archive]
   shipmail messages invitation respond <message-id> --response accepted|tentative|declined
+  shipmail threads list (--mailbox-id mbx | --batch-id msgb_...) [--attention-state waiting_on_them[,follow_up_due]] [--after ISO] [--before ISO] [--limit 25] [--cursor cur]
   shipmail scheduled-messages list [--include-held] [--search text] [--limit 100]
   shipmail scheduled-messages get <message-id>
-  shipmail scheduled-messages update <message-id> --to user@example.com --subject "Hi" --scheduled-at ISO (--text "Hello" | --html "<p>Hello</p>") [--staged-attachment-id sat_...]
+  shipmail scheduled-messages update <message-id> --to user@example.com --subject "Hi" --scheduled-at ISO (--text "Hello" | --html "<p>Hello</p>") [--attach file ...] [--staged-attachment-id sat_...]
   shipmail scheduled-messages cancel <message-id>
   shipmail reply-scans create --mailbox-id mbx --after ISO [--before ISO]
   shipmail reply-scans status <scan-id>
@@ -1011,6 +1266,7 @@ Usage:
   shipmail suppressions add <email> [--scope all|marketing]
   shipmail suppressions list [--scope all|marketing|transactional|mailbox] [--reason hard_bounce|complaint|manual|soft_bounce|unsubscribe] [--limit 25] [--cursor cur]  (lists newsletter opt-outs too, with source newsletter_optout)
   shipmail suppressions remove <email>  (never removes a newsletter opt-out: use suppressions resubscribe)
+  shipmail suppressions remove-batch <email> [email...]  (up to 500; one result per address: removed, not_found, skipped_consent_opt_out or failed)
   shipmail suppressions resubscribe <email> --consent-source "Asked to rejoin by email"  (lifts a newsletter opt-out with fresh consent)
   shipmail customers list [--email jane@acme.com | --domain acme.com | --external-source hubspot --external-id 42 | --q text] [--tag vip] [--limit 25] [--cursor cur]
   shipmail customers get <customer-id>
@@ -1039,7 +1295,7 @@ Usage:
     [--feed-entry-url https://example.com/post] [--styling-mode styled|plain] [--track-engagement true|false] [--add-utm-tags true|false] [--publish-target email_and_website|email|website] [--view-in-browser true|false]
   shipmail newsletters update nws_789 --subject "Updated subject" [--blocks @blocks-v2.json | --markdown @issue.md] [--feed-entry-url https://example.com/post] [--styling-mode styled|plain] [--track-engagement true|false] [--add-utm-tags true|false] [--view-in-browser true|false] [--subject-b "Second subject" | --clear-subject-b] [--subject-test-percent 1..25] [--subject-test-hours 1..72]
   shipmail newsletters preview <id> [--subscriber-id audmem_123]  (the email as delivered, for a sample reader or one subscriber)
-  shipmail newsletters recipients list <id> [--status pending|retrying|sending|sent|delivered|bounced|complained|failed|skipped|unsubscribed] [--reason opted_out|suppressed|never_email|undeliverable_domain|dormant|last_chance_waiting|no_longer_eligible|cancelled|content_in_review|email_removed|skipped_other|bounced|complained|unsubscribed|send_failed] [--limit 25] [--cursor cur]
+  shipmail newsletters recipients list <id> [--status pending|retrying|sending|sent|delivered|bounced|complained|failed|skipped|unsubscribed] [--reason opted_out|suppressed|never_email|undeliverable_domain|dormant|last_chance_waiting|no_longer_eligible|cancelled|content_in_review|email_removed|condition_not_met|skipped_other|bounced|complained|unsubscribed|send_failed] [--limit 25] [--cursor cur]
   shipmail newsletters recipients by-email <id> <email>
   shipmail newsletters preflight <id>
   shipmail newsletters test-send <id> --recipient-email owner@example.com
@@ -1055,6 +1311,23 @@ Usage:
   shipmail newsletter-sender-identities create --newsletter-domain-id nwsdom_123 --from-name "Acme" --business-name "Acme Ltd." [--postal-address "..."] [--footer-text "..."] [--make-default true]
   shipmail newsletter-sender-identities update <id> [--from-name "..."] [--business-name "..."] [--postal-address "..."] [--footer-text "..."] [--newsletter-domain-id nwsdom_123] [--make-default true]
   shipmail newsletter-sender-identities delete <id>
+  shipmail newsletter-flows list [--audience-id aud_123]
+  shipmail newsletter-flows create --audience-id aud_123 --name "Welcome" [--template empty|welcome_series|lead_magnet]
+  shipmail newsletter-flows get <id>
+  shipmail newsletter-flows update <id> [--name "..."] [--status on|off]
+  shipmail newsletter-flows delete <id>
+  shipmail newsletter-flows save-draft <id> --revision <number> --graph JSON|@graph.json
+    Steps: email (next), wait (minutes, from arrival|last_email, next), condition (yes, no, then), exit.
+  shipmail newsletter-flows publish <id> --revision <number> [--email-updated-at JSON|@timestamps.json] [--move-runs true|false]
+    Wait for legacy reader conversion before using --move-runs true.
+  shipmail newsletter-flows resume <id>
+  shipmail newsletter-flows create-email <id> [--subject "..."] [--markdown @body.md | --blocks @blocks.json]
+  shipmail newsletter-flows update-email <id> <newsletter-id> [--subject "..."] [--markdown @body.md | --blocks @blocks.json]
+    Flow email options: --preview-text, --clear-preview-text, --sender-identity-id, --track-engagement, --add-utm-tags, --styling-mode
+  shipmail newsletter-flows stats <id> [--version-id version]
+  shipmail newsletter-flows list-runs <id> [--state waiting|sending|finished|stopped] [--subscriber-id id] [--limit 50]
+  shipmail newsletter-flows start-runs <id> --subscriber-id id [--subscriber-id id ...]
+  shipmail newsletter-flows stop-run <id> <run-id>
   shipmail newsletter-domains list [--limit 25] [--cursor cur]
   shipmail newsletter-domains get <id>
   shipmail newsletter-domains create --root-domain example.com --reply-to-address hello@example.com [--subdomain news] [--from-local-part updates] [--reply-to-name "Acme"]
@@ -1063,7 +1336,7 @@ Usage:
   shipmail audiences list [--limit 25] [--cursor cur]
   shipmail audiences create <name> --consent-source "Signup form" [--description "..."]
   shipmail audiences get <id>
-  shipmail audiences update <id> [--name "..."] [--description "..."] [--view-in-browser-default true|false] [--cleanup true|false] [--cleanup-ignored-issues 2..100] [--cleanup-inactive-days 30..3650] [--confirmation-email-copy <JSON|@file|null>] [--last-chance-email-copy <JSON|@file|null>]
+  shipmail audiences update <id> [--name "..."] [--description "..."] [--view-in-browser-default true|false] [--track-engagement-default true|false] [--publish-target-default email_and_website|email|website] [--add-utm-tags-default true|false] [--feed-entry-url-default <url|null>] [--cleanup true|false] [--cleanup-ignored-issues 2..100] [--cleanup-inactive-days 30..3650] [--cleanup-send-last-chance true|false] [--confirmation-email-copy <JSON|@file|null>] [--last-chance-email-copy <JSON|@file|null>]
   shipmail audiences delete <id>
   shipmail audiences feed get <audience-id>
   shipmail audiences feed update <audience-id> [--enabled true|false] [--title "..."] [--subtitle "..."] [--site-url https://...] [--canonical-url https://...] [--author-name "..."] [--icon-url https://...] [--entry-limit 10..100] [--idempotency-key key]
@@ -1071,8 +1344,9 @@ Usage:
   shipmail audiences feed revoke <audience-id> [--idempotency-key key]
   shipmail audiences welcome get <audience-id>
   shipmail audiences welcome enable|disable <audience-id> [--idempotency-key key]
-  shipmail audiences welcome add-step <audience-id> --subject "Welcome" (--markdown @welcome.md | --blocks @blocks.json) [--wait-minutes 0] [--preview-text "..."] [--sender-identity-id nwsid_456]
-  shipmail audiences welcome update-step <audience-id> <step-id> [--subject "..."] [--markdown @welcome.md | --blocks @blocks.json] [--wait-minutes 1440]
+  Deprecated welcome step writes. Use newsletter-flows to edit converted sequences.
+  shipmail audiences welcome add-step <audience-id> --subject "Welcome" (--markdown @welcome.md | --blocks @blocks.json) [--wait-minutes 0] [--condition clicked|not_clicked|everyone] [--preview-text "..."] [--sender-identity-id nwsid_456]
+  shipmail audiences welcome update-step <audience-id> <step-id> [--subject "..."] [--markdown @welcome.md | --blocks @blocks.json] [--wait-minutes 1440] [--condition clicked|not_clicked|everyone]
   shipmail audiences welcome remove-step <audience-id> <step-id>
   shipmail audiences segments list <audience-id>
   shipmail audiences segments create <audience-id> --name "Founders" --definition JSON|@segment.json [--idempotency-key key]
@@ -1080,25 +1354,31 @@ Usage:
   shipmail audiences segments update <audience-id> <segment-id> [--name "..."] [--definition JSON|@segment.json]
   shipmail audiences segments delete <audience-id> <segment-id>
   shipmail audiences subscribers add <audience-id> <email> [--name "Jane"] [--consent-source "..."]
+  shipmail audiences subscribers add-batch <audience-id> (<email> ... | --subscribers JSON|@file) [--consent-source "..."] [--dry-run]  (up to 1000; --dry-run returns each row's outcome and adds no one)
   shipmail audiences subscribers list <audience-id> [--status subscribed] [--email jane@x.com] [--limit 25]
   shipmail audiences subscribers get <audience-id> <subscriber-id>
   shipmail audiences subscribers by-email <audience-id> <email>
   shipmail audiences subscribers update <audience-id> <subscriber-id> [--name "..."]
-  shipmail audiences subscribers unsubscribe <audience-id> <subscriber-id>
+  shipmail audiences subscribers unsubscribe <audience-id> <subscriber-id> [--scope organization|audience]  (default organization: no newsletter of the organization reaches them; audience: leaves this audience only)
   shipmail audiences subscribers resubscribe <audience-id> <subscriber-id> --consent-source "Signup form"
   shipmail audiences subscribers resend-confirmation <audience-id> [--subscriber <subscriber-id> ...]
   shipmail audiences subscribers remove <audience-id> <subscriber-id>
-  shipmail calendar events list --mailbox hello@example.com --from 2026-08-01T00:00:00Z --to 2026-08-08T00:00:00Z [--expand true] [--limit 100]
+  shipmail calendar events list --mailbox hello@example.com --from 2026-08-01T00:00:00Z --to 2026-08-08T00:00:00Z [--calendar-id id] [--search "board review"] [--expand true] [--limit 100]
+    (--search matches title, description, location and attendees; every word must match the start of a word)
   shipmail calendar events create --mailbox hello@example.com --title "Sync" --start 2026-08-01T14:00:00 [--timezone Europe/Paris] [--duration PT30M] [--invitation-language en|fr|es] [--attendees JSON|@file] [--reminders JSON|@file] [--operation-key key] [--send-invitations true|false]
   shipmail calendar events get <event-id> --mailbox hello@example.com
   shipmail calendar events update <event-id> --mailbox hello@example.com [--title "..."] [--start ...] [--invitation-language en|fr|es] [--operation-key key] [--expected-revision sha256] [--send-guest-updates true|false]
+    (a --start that moves a repeating event after its recurrence until gets a 422)
   shipmail calendar events delete <event-id> --mailbox hello@example.com
   shipmail calendar availability --mailbox hello@example.com --from 2026-08-03T00:00:00Z --to 2026-08-04T00:00:00Z [--duration 30] [--timezone Europe/Paris] [--days 1,2,3,4,5] [--window-start 540] [--window-end 1020]
+  shipmail booking-settings get
+  shipmail booking-settings update [--accent "#2563eb"] [--corners round|soft|square] [--show-badge true|false] [--embed-site example.com ... | --clear-embed-sites]
   shipmail booking-pages list [--limit 25] [--cursor cur]
-  shipmail booking-pages create --name "Intro" --mailbox hello@example.com --slug intro --duration-minutes 30 --availability-days 1,2,3,4,5 --window-start-minutes 540 --window-end-minutes 1020 --timezone America/New_York [--lock-timezone true] [--conferencing-provider zoom|google_meet]
+  shipmail booking-pages create --name "Intro" --mailbox hello@example.com --slug intro --duration-minutes 30 --availability-days 1,2,3,4,5 --window-start-minutes 540 --window-end-minutes 1020 --timezone America/New_York [--lock-timezone true] [--conferencing-provider zoom|google_meet] [--notify-host true|false] [--require-email-verification true|false] [--questions JSON|@file] [--duration-options 15,30,60] [--weekly-hours JSON|@file] [--date-overrides JSON|@file] [--max-bookings-per-day 4] [--max-bookings-per-week 12] [--reminder-minutes-before 15|60|120|1440|2880] [--follow-up-minutes-after 60|1440 --follow-up-message "..."|@file]
+  shipmail booking-pages create --name "Consult" --mailbox hello@example.com --slug consult --duration-minutes 30 --timezone Europe/Lisbon --weekly-hours '[{"day":1,"start_minutes":540,"end_minutes":720},{"day":1,"start_minutes":780,"end_minutes":1020}]'
   shipmail booking-pages get <id>
-  shipmail booking-pages slots <id> [--from 2026-11-09T00:00:00Z] [--to 2026-11-16T00:00:00Z]
-  shipmail booking-pages update <id> [--name "..."] [--lock-timezone true|false] [--conferencing-provider zoom|google_meet|none] [--active false]
+  shipmail booking-pages slots <id> [--from 2026-11-09T00:00:00Z] [--to 2026-11-16T00:00:00Z] [--duration 60]
+  shipmail booking-pages update <id> [--name "..."] [--lock-timezone true|false] [--conferencing-provider zoom|google_meet|none] [--active false] [--notify-host true|false] [--require-email-verification true|false] [--questions JSON|@file] [--duration-options 15,30,60|none] [--weekly-hours JSON|@file] [--date-overrides JSON|@file] [--max-bookings-per-day 4|none] [--max-bookings-per-week 12|none] [--reminder-minutes-before 1440|none] [--follow-up-minutes-after 60|1440|none] [--follow-up-message "..."|@file|none]
   shipmail booking-pages delete <id>
   shipmail booking-links list [--status open|booked|expired|revoked] [--limit 25] [--cursor cur]
   shipmail booking-links create --name "Call with Sam" --mailbox hello@example.com --duration-minutes 30 --timezone Europe/Lisbon --range 2026-11-02T09:00:00Z/2026-11-02T12:00:00Z [--range ...] [--source-page bkp_...] [--max-bookings 1|unlimited] [--expires-at 2026-11-10T00:00:00Z]
@@ -1122,9 +1402,22 @@ Draft files:
   --keep-attachment <id>         Keep a file the draft has now, by the id the draft returned.
                                  Repeat it. Ids change after every update; read the draft again.
   --staged-attachment-id <sat_>  On update-compose-draft and update-draft, add a staged upload.
+  --attach <file>                Stage a local file through the mailbox and add it. Repeat it.
   --clear-attachments            Remove every file.
   With any of these, the draft's files become the kept ones, then the staged ones; without them
   the files stay. At most 20 files and 25 MB in total.
+
+Attaching files:
+  --attach <file>  Attach a local file. Repeat it for more files. The filename is the file's
+                   name, and the content type comes from its extension (application/octet-stream
+                   when unknown). Works on messages send (with --scheduled-at too), inbox draft,
+                   inbox compose-draft, inbox update-compose-draft, inbox update-draft and
+                   scheduled-messages update. Replies take no files.
+  messages send puts the files inline when they total 7 MB or less: the whole email can be 10 MB,
+  encoding included. Larger files, or files next to --staged-attachment-id, are staged through
+  --mailbox-id first (up to 25 MB each). A transactional sender takes inline files only, so a
+  --from send without --mailbox-id is refused when the files are over 7 MB. Drafts and
+  scheduled-messages update always stage, through the draft's or the scheduled message's mailbox.
 
 Booking page conferencing:
   --conferencing-provider <zoom|google_meet>  Create a meeting for every booking.
@@ -1153,6 +1446,27 @@ Templates:
   with --template. A transactional sender refuses --staged-attachment-id, and an email it sends can
   be up to 10 MB, encoding included.
 
+Held for review:
+  An API key can hold email to outside addresses for review. Then messages send and messages
+  reply to anyone outside your organization's domains send nothing: the email is saved as a draft
+  in the sending mailbox and the command prints "Held for review: saved as draft <id>. Outside
+  recipients: ..." (exit 0). A person sends the draft from Shipmail. --json prints the raw
+  held_message body instead. --client-reference, --metadata and --track-reply true are kept with
+  the draft and applied when the person sends it. --scheduled-at, --header and transactional
+  senders are refused. messages send-batch prints "held for review, not sent" for each held item.
+
+Replies:
+  --archive moves the conversation to Archive after the reply is sent. It requires messages:write.
+  The archive field reports pending, done, failed, cancelled or not_requested.
+
+Batches and reply state:
+  messages send-batch sends up to 50 messages in one request. A refused item does not stop the
+  others. The same --idempotency-key keeps the batch id and never sends an item twice. To list who
+  has not replied: threads list --batch-id msgb_... --attention-state waiting_on_them
+  --before ISO. Attention states: needs_reply, waiting_on_them, done, follow_up_due,
+  delivery_failed, no_action. --after (inclusive) and --before (exclusive) compare attention_since,
+  or the last message time when it has none.
+
 Conversation IDs:
   <thread-id> accepts a conversation ID (thd_...) or the mail-server thread ID. Store the
   conversation_id every response carries. thread_id is deprecated and unchanged.
@@ -1165,6 +1479,11 @@ Member invitations and mailbox sharing:
   Needs the members:write permission, which is never granted by default. The invitee receives an
   email and creates their own account; no credential is returned. Without --all-mailboxes the
   invitation shares only the --mailbox IDs. --newsletter-editor applies to the member role only.
+  --manage-only invites an Admin who sets up domains, mailboxes and settings, can't read mail and
+  holds no seat; it takes no --all-mailboxes, --mailbox or --newsletter-editor.
+  members manage-only <member-id> on switches an Owner or Admin to Manage only, which removes their
+  mailbox access and revokes their credentials that reach mail; off restores mail access and takes
+  a seat. Only the Owner restores access.
 
 Newsletter styling:
   --styling-mode <styled|plain>  styled applies Shipmail's email theme. plain sends your HTML without injected styles, width, or centering, so the reader's email client styles it.
@@ -1173,11 +1492,14 @@ Newsletter publish target:
   --publish-target <email_and_website|email|website>  Where the newsletter goes. email_and_website (default) sends it, and lists it on the audience's newsletter website and feed with --archive-visibility public. email is never listed on the website or feed. website is published on the website and feed at the scheduled time without any email; the audience needs its website or its feed on.
   --view-in-browser <true|false>  Add a View in browser link to the email, opening the issue's own page. Anyone with the link can open it. Defaults to true for a public email_and_website issue, false otherwise.
   --view-in-browser-default <true|false>  On audiences update, whether issues created in the dashboard for this audience start with a View in browser link. On by default.
+  --publish-target-default <email_and_website|email|website>  On audiences update, where issues created in the dashboard for this audience go. A target that needs the web is email only while the audience has neither its website nor its feed on. Default email_and_website.
   --archive-visibility <private|public>  public lists the issue on the website and feed. Default private.
 
 Newsletter tracking:
-  --track-engagement <true|false>  Track opens and clicks for this newsletter. Off by default. Changes only while the newsletter is a draft or scheduled for later.
+  --track-engagement <true|false>  Track opens and clicks for this newsletter. When left out on create, it follows the audience's --track-engagement-default (off unless turned on). Changes only while the newsletter is a draft or scheduled for later.
+  --track-engagement-default <true|false>  On audiences update, whether new newsletters for this audience track opens and clicks when created without --track-engagement. Off by default.
   --add-utm-tags <true|false>  Add utm_source, utm_medium and utm_campaign to the newsletter's links in the email and the feed. Off by default. Changes only while the newsletter is a draft or scheduled for later.
+  --add-utm-tags-default <true|false>  On audiences update, whether issues created in the dashboard for this audience add UTM tags to their links. Off by default.
 
 Newsletter subject test:
   --subject-b <text>  Test a second subject. Each subject goes to --subject-test-percent of the subscribers (default 10); after --subject-test-hours (default 4) the one with more human clicks goes to the rest. Needs --track-engagement true.
@@ -1190,6 +1512,7 @@ List cleanup:
   --cleanup <true|false>  A cold subscriber gets one last-chance email instead of a newsletter, and becomes dormant if they do not click keep within 14 days.
   --cleanup-ignored-issues <n>  Tracked newsletters ignored in a row before a subscriber is cold (2 to 100, default 6).
   --cleanup-inactive-days <n>  Days without a sign of life before a subscriber is cold (30 to 3650, default 180).
+  --cleanup-send-last-chance <true|false>  true (default) sends a cold subscriber the last-chance email first. false makes them dormant at the next send with no email.
 
 Audience email wording:
   --confirmation-email-copy <JSON|@file|null>  The double opt-in confirmation email's own subject and message per language, for example {"en":{"subject":"Confirm your subscription","message":"One click and you are in."}}. A language left out uses the built-in wording; null or {} clears it.
@@ -1205,6 +1528,7 @@ Audience segments:
 
 Newsletter feeds:
   --feed-entry-url <url>  Link this newsletter's Atom feed title to an http(s) URL instead of its Shipmail archive.
+  --feed-entry-url-default <url|null>  On audiences update, the feed title link issues created in the dashboard for this audience start with. null clears it.
 
 Sign-in:
   Run shipmail login once to sign in through the browser instead of using an API key.
@@ -1281,12 +1605,14 @@ function inboxListParams(options: ParsedArgs["options"]): {
   limit?: number;
   has_keyword?: "$flagged" | "$seen" | "$draft" | "$answered" | "$forwarded";
   not_keyword?: "$flagged" | "$seen" | "$draft" | "$answered" | "$forwarded";
+  unread?: boolean;
 } {
   const params: ReturnType<typeof inboxListParams> = {};
   const folderId = getString(options, "folder-id");
   const folderRole = getString(options, "folder-role");
   const searchText = getString(options, "search");
   const hasAttachment = getBoolean(options, "has-attachment");
+  const unread = getBoolean(options, "unread");
   const cursor = getString(options, "cursor");
   const after = getString(options, "after");
   const before = getString(options, "before");
@@ -1304,6 +1630,7 @@ function inboxListParams(options: ParsedArgs["options"]): {
   if (limit !== undefined) params.limit = limit;
   if (hasKeyword) params.has_keyword = hasKeyword as NonNullable<typeof params.has_keyword>;
   if (notKeyword) params.not_keyword = notKeyword as NonNullable<typeof params.not_keyword>;
+  if (unread !== undefined) params.unread = unread;
   return params;
 }
 
@@ -1348,7 +1675,6 @@ function webhookWriteOnlyUpdate(
   return clear ? null : value;
 }
 
-// Repeat --allowed-sender for each address or domain.
 function webhookAllowedSenders(options: ParsedArgs["options"]): readonly string[] | undefined {
   const value = optionValue(options, "allowed-sender");
   if (value === undefined) return undefined;
@@ -1533,51 +1859,63 @@ async function sendMessageParams(options: ParsedArgs["options"]): Promise<SendMe
   };
 }
 
-async function replyToMessageParams(options: ParsedArgs["options"]): Promise<ReplyToMessageParams> {
+async function replyToMessageParams(
+  client: ShipmailClient,
+  options: ParsedArgs["options"],
+  resolveMailboxId: () => string | undefined | Promise<string | undefined>,
+): Promise<ReplyToMessageParams> {
   const to = messageRecipients(options, "to");
   const cc = messageRecipients(options, "cc");
   const bcc = messageRecipients(options, "bcc");
   const text = getString(options, "text");
   const html = getString(options, "html");
+  const archive = getBoolean(options, "archive");
   const headers = outboundMessageHeaders(options);
   const metadata = await messageMetadata(options);
   if (to.length === 0) throw new CliUsageError("Provide at least one --to recipient.");
   if (!text && !html) throw new CliUsageError("Provide --text or --html.");
-  return {
-    to,
-    ...(cc.length > 0 ? { cc } : {}),
-    ...(bcc.length > 0 ? { bcc } : {}),
-    ...(html ? { html } : {}),
-    ...(text ? { text } : {}),
-    ...(getString(options, "client-reference")
-      ? { client_reference: getString(options, "client-reference") }
-      : {}),
-    ...(metadata ? { metadata } : {}),
-    ...(getString(options, "source-rfc-message-id")
-      ? { source_rfc_message_id: getString(options, "source-rfc-message-id") }
-      : {}),
-    ...(headers.length > 0 ? { headers } : {}),
-    ...(getString(options, "scheduled-at")
-      ? { scheduled_at: getString(options, "scheduled-at") }
-      : {}),
-    ...(() => {
-      const trackReply = getBoolean(options, "track-reply");
-      return trackReply === undefined ? {} : { track_reply: trackReply };
-    })(),
-    ...(() => {
-      const addSignature = getBoolean(options, "add-signature");
-      return addSignature === undefined ? {} : { add_signature: addSignature };
-    })(),
-    ...(getString(options, "sandbox-outcome")
-      ? {
-          sandbox_outcome: getEnum(options, "sandbox-outcome", [
-            "delivered",
-            "bounced",
-            "complained",
-          ] as const),
-        }
-      : {}),
-  };
+  return attachToSend(
+    client,
+    {
+      to,
+      ...(archive === undefined ? {} : { archive }),
+      ...withStagedIds(options, []),
+      ...(cc.length > 0 ? { cc } : {}),
+      ...(bcc.length > 0 ? { bcc } : {}),
+      ...(html ? { html } : {}),
+      ...(text ? { text } : {}),
+      ...(getString(options, "client-reference")
+        ? { client_reference: getString(options, "client-reference") }
+        : {}),
+      ...(metadata ? { metadata } : {}),
+      ...(getString(options, "source-rfc-message-id")
+        ? { source_rfc_message_id: getString(options, "source-rfc-message-id") }
+        : {}),
+      ...(headers.length > 0 ? { headers } : {}),
+      ...(getString(options, "scheduled-at")
+        ? { scheduled_at: getString(options, "scheduled-at") }
+        : {}),
+      ...(() => {
+        const trackReply = getBoolean(options, "track-reply");
+        return trackReply === undefined ? {} : { track_reply: trackReply };
+      })(),
+      ...(() => {
+        const addSignature = getBoolean(options, "add-signature");
+        return addSignature === undefined ? {} : { add_signature: addSignature };
+      })(),
+      ...(getString(options, "sandbox-outcome")
+        ? {
+            sandbox_outcome: getEnum(options, "sandbox-outcome", [
+              "delivered",
+              "bounced",
+              "complained",
+            ] as const),
+          }
+        : {}),
+    },
+    options,
+    resolveMailboxId,
+  );
 }
 
 const DOMAIN_HEALTH_PROVIDER_LABELS: Record<DomainHealthProvider, string> = {
@@ -1650,6 +1988,21 @@ async function runDomains(client: ShipmailClient, parsed: ParsedArgs, out: Outpu
   }
   if (subcommand === "get") {
     writeJson(out, await client.domains.get(requirePositional(parsed.positional, 2, "domain id")));
+    return;
+  }
+  if (subcommand === "update") {
+    const publicName = getString(parsed.options, "public-name");
+    const catchAll = getString(parsed.options, "catch-all-mailbox-id");
+    if (publicName === undefined && catchAll === undefined) {
+      throw new CliUsageError("Provide --public-name or --catch-all-mailbox-id.");
+    }
+    writeJson(
+      out,
+      await client.domains.update(requirePositional(parsed.positional, 2, "domain id"), {
+        public_name: publicName,
+        catch_all_mailbox_id: catchAll === "none" ? null : catchAll,
+      }),
+    );
     return;
   }
   if (subcommand === "dns-records") {
@@ -1859,6 +2212,36 @@ async function runMailboxes(
     );
     return;
   }
+  if (subcommand === "aliases") {
+    writeJson(
+      out,
+      await client.mailboxes.listAliases(requirePositional(parsed.positional, 2, "mailbox id")),
+    );
+    return;
+  }
+  if (subcommand === "alias-add") {
+    const domainId = getString(parsed.options, "domain-id");
+    const idempotencyKey = getString(parsed.options, "idempotency-key");
+    writeJson(
+      out,
+      await client.mailboxes.createAlias(
+        requirePositional(parsed.positional, 2, "mailbox id"),
+        {
+          address: getRequiredString(parsed.options, "address"),
+          ...(domainId !== undefined ? { domain_id: domainId } : {}),
+        },
+        idempotencyKey ? { idempotencyKey } : undefined,
+      ),
+    );
+    return;
+  }
+  if (subcommand === "alias-remove") {
+    const mailboxId = requirePositional(parsed.positional, 2, "mailbox id");
+    const aliasId = requirePositional(parsed.positional, 3, "alias id");
+    await client.mailboxes.deleteAlias(mailboxId, aliasId);
+    writeJson(out, { ok: true, id: aliasId });
+    return;
+  }
   if (subcommand === "forwarding") {
     writeJson(
       out,
@@ -1875,6 +2258,8 @@ async function runMailboxes(
           destination: getRequiredString(parsed.options, "destination"),
           sender: getString(parsed.options, "sender") ?? null,
           recipient: getString(parsed.options, "recipient") ?? null,
+          ...(getBoolean(parsed.options, "rules-only") === true ? { rules_only: true } : {}),
+          ...skipAutomatedParam(parsed.options),
         },
       ),
     );
@@ -2067,27 +2452,19 @@ async function runInbox(client: ShipmailClient, parsed: ParsedArgs, out: Output)
     return;
   }
   if (subcommand === "threads") {
-    const attentionState = getString(parsed.options, "attention-state");
-    const sortBy = getString(parsed.options, "sort-by");
-    const order = getString(parsed.options, "order");
     writeJson(
       out,
       await client.mailboxes.listInboxThreads(
         requirePositional(parsed.positional, 2, "mailbox id"),
         {
-          ...(attentionState
-            ? {
-                attention_state: attentionState as
-                  | "needs_reply"
-                  | "waiting_on_them"
-                  | "done"
-                  | "follow_up_due"
-                  | "delivery_failed"
-                  | "no_action",
-              }
-            : {}),
-          ...(sortBy ? { sort_by: sortBy as "attention_since" | "last_message_at" } : {}),
-          ...(order ? { order: order as "asc" | "desc" } : {}),
+          attention_state: getEnumList(
+            parsed.options,
+            "attention-state",
+            INBOX_THREAD_ATTENTION_STATES,
+          ),
+          unread: getBoolean(parsed.options, "unread"),
+          sort_by: getEnum(parsed.options, "sort-by", ["attention_since", "last_message_at"]),
+          order: getEnum(parsed.options, "order", ["asc", "desc"]),
           ...(getString(parsed.options, "after")
             ? { after: getString(parsed.options, "after") }
             : {}),
@@ -2108,22 +2485,37 @@ async function runInbox(client: ShipmailClient, parsed: ParsedArgs, out: Output)
   if (subcommand === "thread-attention") {
     const done = getBoolean(parsed.options, "done");
     const followUpAt = getString(parsed.options, "follow-up-at");
+    const assignTo = getString(parsed.options, "assign-to");
     const expectedVersion = getNumber(parsed.options, "expected-version");
-    if ((done === undefined && followUpAt === undefined) || expectedVersion === undefined) {
-      throw new CliUsageError("Provide --done or --follow-up-at, and provide --expected-version.");
+    const changesAttention = done !== undefined || followUpAt !== undefined;
+    let params: UpdateInboxThreadAttentionParams;
+    if (assignTo !== undefined) {
+      if (changesAttention || expectedVersion !== undefined) {
+        throw new CliUsageError(
+          "Use --assign-to alone, without --done, --follow-up-at or --expected-version.",
+        );
+      }
+      params = { assigned_member_id: assignTo === "null" ? null : assignTo };
+    } else {
+      if (!changesAttention || expectedVersion === undefined) {
+        throw new CliUsageError(
+          "Provide --done or --follow-up-at with --expected-version, or --assign-to.",
+        );
+      }
+      params = {
+        ...(done === undefined ? {} : { done }),
+        ...(followUpAt === undefined
+          ? {}
+          : { follow_up_at: followUpAt === "null" ? null : followUpAt }),
+        expected_version: expectedVersion,
+      };
     }
     writeJson(
       out,
       await client.mailboxes.updateInboxThreadAttention(
         requirePositional(parsed.positional, 2, "mailbox id"),
         requirePositional(parsed.positional, 3, "thread id"),
-        {
-          ...(done === undefined ? {} : { done }),
-          ...(followUpAt === undefined
-            ? {}
-            : { follow_up_at: followUpAt === "null" ? null : followUpAt }),
-          expected_version: expectedVersion,
-        },
+        params,
       ),
     );
     return;
@@ -2136,23 +2528,21 @@ async function runInbox(client: ShipmailClient, parsed: ParsedArgs, out: Output)
     const text = await readTextInput(getString(parsed.options, "text"));
     const html = await readTextInput(getString(parsed.options, "html"));
     if (!text && !html) throw new CliUsageError("Provide --text or --html.");
+    const mailboxId = requirePositional(parsed.positional, 2, "mailbox id");
+    const threadId = requirePositional(parsed.positional, 3, "thread id");
+    const attachedIds = await stageAttachOption(client, mailboxId, parsed.options);
     writeJson(
       out,
-      await client.mailboxes.createInboxReplyDraft(
-        requirePositional(parsed.positional, 2, "mailbox id"),
-        requirePositional(parsed.positional, 3, "thread id"),
-        {
-          expected_version: expectedVersion,
-          ...(text ? { text } : {}),
-          ...(html ? { html } : {}),
-          ...(getStringList(parsed.options, "staged-attachment-id").length > 0
-            ? { staged_attachment_ids: getStringList(parsed.options, "staged-attachment-id") }
-            : {}),
-          ...(getString(parsed.options, "reply-mode")
-            ? { reply_mode: getString(parsed.options, "reply-mode") as "reply" | "reply_all" }
-            : {}),
-        },
-      ),
+      await client.mailboxes.createInboxReplyDraft(mailboxId, threadId, {
+        expected_version: expectedVersion,
+        ...(text ? { text } : {}),
+        ...(html ? { html } : {}),
+        ...withStagedIds(parsed.options, attachedIds),
+        ...(getString(parsed.options, "reply-mode")
+          ? { reply_mode: getString(parsed.options, "reply-mode") as "reply" | "reply_all" }
+          : {}),
+        ...quoteHistoryParam(parsed.options),
+      }),
     );
     return;
   }
@@ -2166,10 +2556,12 @@ async function runInbox(client: ShipmailClient, parsed: ParsedArgs, out: Output)
     const idempotencyKey = getString(parsed.options, "idempotency-key");
     if (to.length === 0) throw new CliUsageError("Provide at least one --to recipient.");
     if (!text && !html) throw new CliUsageError("Provide --text or --html.");
+    const mailboxId = requirePositional(parsed.positional, 2, "mailbox id");
+    const attachedIds = await stageAttachOption(client, mailboxId, parsed.options);
     writeJson(
       out,
       await client.mailboxes.createInboxDraft(
-        requirePositional(parsed.positional, 2, "mailbox id"),
+        mailboxId,
         {
           to,
           ...(cc.length > 0 ? { cc } : {}),
@@ -2177,9 +2569,7 @@ async function runInbox(client: ShipmailClient, parsed: ParsedArgs, out: Output)
           ...(subject !== undefined ? { subject } : {}),
           ...(text ? { text } : {}),
           ...(html ? { html } : {}),
-          ...(getStringList(parsed.options, "staged-attachment-id").length > 0
-            ? { staged_attachment_ids: getStringList(parsed.options, "staged-attachment-id") }
-            : {}),
+          ...withStagedIds(parsed.options, attachedIds),
         },
         idempotencyKey ? { idempotencyKey } : undefined,
       ),
@@ -2212,6 +2602,9 @@ async function runInbox(client: ShipmailClient, parsed: ParsedArgs, out: Output)
     const subject = getString(parsed.options, "subject");
     const text = await readTextInput(getString(parsed.options, "text"));
     const html = await readTextInput(getString(parsed.options, "html"));
+    const mailboxId = requirePositional(parsed.positional, 2, "mailbox id");
+    const draftId = requirePositional(parsed.positional, 3, "draft id");
+    const attachedIds = await stageAttachOption(client, mailboxId, parsed.options);
     const params = {
       ...(to.length > 0 ? { to } : {}),
       ...(cc.length > 0 ? { cc } : {}),
@@ -2219,19 +2612,12 @@ async function runInbox(client: ShipmailClient, parsed: ParsedArgs, out: Output)
       ...(subject !== undefined ? { subject } : {}),
       ...(text ? { text } : {}),
       ...(html ? { html } : {}),
-      ...draftAttachmentsParam(parsed.options),
+      ...draftAttachmentsParam(parsed.options, attachedIds),
     };
     if (Object.keys(params).length === 0) {
       throw new CliUsageError("Provide at least one field to change.");
     }
-    writeJson(
-      out,
-      await client.mailboxes.updateInboxDraft(
-        requirePositional(parsed.positional, 2, "mailbox id"),
-        requirePositional(parsed.positional, 3, "draft id"),
-        params,
-      ),
-    );
+    writeJson(out, await client.mailboxes.updateInboxDraft(mailboxId, draftId, params));
     return;
   }
   if (subcommand === "drafts") {
@@ -2258,22 +2644,25 @@ async function runInbox(client: ShipmailClient, parsed: ParsedArgs, out: Output)
   if (subcommand === "update-draft") {
     const text = await readTextInput(getString(parsed.options, "text"));
     const html = await readTextInput(getString(parsed.options, "html"));
-    const attachments = draftAttachmentsParam(parsed.options);
-    if (!text && !html && !attachments.attachments) {
-      throw new CliUsageError("Provide --text, --html or a draft file option.");
+    const mailboxId = requirePositional(parsed.positional, 2, "mailbox id");
+    const threadId = requirePositional(parsed.positional, 3, "thread id");
+    const draftId = requirePositional(parsed.positional, 4, "draft id");
+    const attachments = draftAttachmentsParam(
+      parsed.options,
+      await stageAttachOption(client, mailboxId, parsed.options),
+    );
+    const quoteHistory = quoteHistoryParam(parsed.options);
+    if (!text && !html && !attachments.attachments && quoteHistory.quote_history === undefined) {
+      throw new CliUsageError("Provide --text, --html, --quote-history or a draft file option.");
     }
     writeJson(
       out,
-      await client.mailboxes.updateInboxReplyDraft(
-        requirePositional(parsed.positional, 2, "mailbox id"),
-        requirePositional(parsed.positional, 3, "thread id"),
-        requirePositional(parsed.positional, 4, "draft id"),
-        {
-          ...(text ? { text } : {}),
-          ...(html ? { html } : {}),
-          ...attachments,
-        },
-      ),
+      await client.mailboxes.updateInboxReplyDraft(mailboxId, threadId, draftId, {
+        ...(text ? { text } : {}),
+        ...(html ? { html } : {}),
+        ...attachments,
+        ...quoteHistory,
+      }),
     );
     return;
   }
@@ -2295,7 +2684,7 @@ async function runInbox(client: ShipmailClient, parsed: ParsedArgs, out: Output)
         requirePositional(parsed.positional, 2, "mailbox id"),
         requirePositional(parsed.positional, 3, "thread id"),
         requirePositional(parsed.positional, 4, "draft id"),
-        expectedContentSha256 ? { expectedContentSha256 } : undefined,
+        { expectedContentSha256, archive: getBoolean(parsed.options, "archive") },
       ),
     );
     return;
@@ -2306,7 +2695,9 @@ async function runInbox(client: ShipmailClient, parsed: ParsedArgs, out: Output)
       await client.mailboxes.replyToInboxMessage(
         requirePositional(parsed.positional, 2, "mailbox id"),
         requirePositional(parsed.positional, 3, "message id"),
-        await replyToMessageParams(parsed.options),
+        await replyToMessageParams(client, parsed.options, () =>
+          requirePositional(parsed.positional, 2, "mailbox id"),
+        ),
       ),
     );
     return;
@@ -2317,7 +2708,9 @@ async function runInbox(client: ShipmailClient, parsed: ParsedArgs, out: Output)
       await client.mailboxes.replyToInboxThread(
         requirePositional(parsed.positional, 2, "mailbox id"),
         requirePositional(parsed.positional, 3, "thread id"),
-        await replyToMessageParams(parsed.options),
+        await replyToMessageParams(client, parsed.options, () =>
+          requirePositional(parsed.positional, 2, "mailbox id"),
+        ),
       ),
     );
     return;
@@ -2417,28 +2810,45 @@ async function runReplyScans(
 async function runMessages(client: ShipmailClient, parsed: ParsedArgs, out: Output): Promise<void> {
   const subcommand = parsed.positional[1];
   if (subcommand === "send") {
-    writeJson(out, await client.messages.send(await sendMessageParams(parsed.options)));
+    const params = await sendMessageParams(parsed.options);
+    writeSendResult(
+      out,
+      await client.messages.send(
+        await attachToSend(client, params, parsed.options, () => params.mailbox_id),
+      ),
+      parsed.options,
+    );
+    return;
+  }
+  if (subcommand === "send-batch") {
+    const idempotencyKey = getString(parsed.options, "idempotency-key");
+    writeBatchResult(
+      out,
+      await client.messages.sendBatch(
+        { messages: await readBatchMessages(getRequiredString(parsed.options, "messages")) },
+        idempotencyKey ? { idempotencyKey } : undefined,
+      ),
+      parsed.options,
+    );
     return;
   }
   if (subcommand === "list") {
     const mailboxId = getString(parsed.options, "mailbox-id");
     const clientReference = getString(parsed.options, "client-reference");
-    const filter = mailboxId
-      ? { mailbox_id: mailboxId, ...(clientReference ? { client_reference: clientReference } : {}) }
-      : clientReference
-        ? { client_reference: clientReference }
-        : undefined;
-    if (!filter) {
-      throw new CliUsageError("Provide --mailbox-id or --client-reference.");
-    }
-    writeJson(
-      out,
-      await client.messages.list({
-        ...filter,
-        cursor: getString(parsed.options, "cursor"),
-        limit: getNumber(parsed.options, "limit"),
-      }),
-    );
+    const batchId = getString(parsed.options, "batch-id");
+    const filters = {
+      mailbox_id: mailboxId,
+      client_reference: clientReference,
+      batch_id: batchId,
+      cursor: getString(parsed.options, "cursor"),
+      limit: getNumber(parsed.options, "limit"),
+    };
+    let params: ListMessagesParams;
+    if (mailboxId) params = { ...filters, mailbox_id: mailboxId };
+    else if (clientReference) params = { ...filters, client_reference: clientReference };
+    else if (batchId) params = { ...filters, batch_id: batchId };
+    else throw new CliUsageError("Provide --mailbox-id, --client-reference or --batch-id.");
+    writeJson(out, await client.messages.list(params));
     return;
   }
   if (subcommand === "analytics") {
@@ -2454,12 +2864,21 @@ async function runMessages(client: ShipmailClient, parsed: ParsedArgs, out: Outp
     return;
   }
   if (subcommand === "reply") {
-    writeJson(
+    const messageId = requirePositional(parsed.positional, 2, "message id");
+    writeSendResult(
       out,
       await client.messages.reply(
-        requirePositional(parsed.positional, 2, "message id"),
-        await replyToMessageParams(parsed.options),
+        messageId,
+        await replyToMessageParams(
+          client,
+          parsed.options,
+          async () =>
+            getString(parsed.options, "mailbox-id") ??
+            (await client.messages.get(messageId)).mailbox_id ??
+            undefined,
+        ),
       ),
+      parsed.options,
     );
     return;
   }
@@ -2489,6 +2908,36 @@ async function runMessages(client: ShipmailClient, parsed: ParsedArgs, out: Outp
     return;
   }
   throw new CliUsageError("Unknown messages command.");
+}
+
+async function runThreads(client: ShipmailClient, parsed: ParsedArgs, out: Output): Promise<void> {
+  const subcommand = parsed.positional[1];
+  if (subcommand === "list") {
+    const mailboxId = getString(parsed.options, "mailbox-id");
+    const batchId = getString(parsed.options, "batch-id");
+    const filters = {
+      attention_state: getEnumList(
+        parsed.options,
+        "attention-state",
+        INBOX_THREAD_ATTENTION_STATES,
+      ),
+      after: getString(parsed.options, "after"),
+      before: getString(parsed.options, "before"),
+      cursor: getString(parsed.options, "cursor"),
+      limit: getNumber(parsed.options, "limit"),
+    };
+    if (mailboxId) {
+      writeJson(
+        out,
+        await client.threads.list({ ...filters, mailbox_id: mailboxId, batch_id: batchId }),
+      );
+      return;
+    }
+    if (!batchId) throw new CliUsageError("Provide --mailbox-id or --batch-id.");
+    writeJson(out, await client.threads.list({ ...filters, batch_id: batchId }));
+    return;
+  }
+  throw new CliUsageError("Unknown threads command.");
 }
 
 async function runScheduledMessages(
@@ -2526,6 +2975,11 @@ async function runScheduledMessages(
     const html = getString(parsed.options, "html");
     if (to.length === 0) throw new CliUsageError("Provide at least one --to recipient.");
     if (!text && !html) throw new CliUsageError("Provide --text or --html.");
+    const attachedIds = await stageAttachOption(
+      client,
+      async () => (await client.scheduledMessages.get(messageId)).mailbox_id,
+      parsed.options,
+    );
     const update: UpdateScheduledMessageParams = {
       to,
       ...(cc.length > 0 ? { cc } : {}),
@@ -2533,9 +2987,7 @@ async function runScheduledMessages(
       subject: getRequiredString(parsed.options, "subject"),
       ...(text ? { text } : {}),
       ...(html ? { html } : {}),
-      ...(getStringList(parsed.options, "staged-attachment-id").length > 0
-        ? { staged_attachment_ids: getStringList(parsed.options, "staged-attachment-id") }
-        : {}),
+      ...withStagedIds(parsed.options, attachedIds),
       scheduled_at: getRequiredString(parsed.options, "scheduled-at"),
     };
     writeJson(out, await client.scheduledMessages.update(messageId, update));
@@ -2746,6 +3198,13 @@ async function runMembers(client: ShipmailClient, parsed: ParsedArgs, out: Outpu
     }
     throw new CliUsageError("Unknown members mailboxes command.");
   }
+  if (subcommand === "manage-only") {
+    const memberId = requirePositional(parsed.positional, 2, "member id");
+    const state = requirePositional(parsed.positional, 3, "on or off");
+    if (state !== "on" && state !== "off") throw new CliUsageError("Use on or off.");
+    writeJson(out, await client.members.setManageOnly(memberId, { manage_only: state === "on" }));
+    return;
+  }
 
   const memberId = requirePositional(parsed.positional, 2, "member id");
   if (subcommand === "get") {
@@ -2771,12 +3230,19 @@ function inviteMemberParams(parsed: ParsedArgs): InviteMemberParams {
   if (newsletterEditor && role !== "member") {
     throw new CliUsageError("--newsletter-editor applies to the member role only.");
   }
+  const manageOnly = getBoolean(parsed.options, "manage-only") === true;
+  if (manageOnly && (role !== "admin" || allMailboxes || mailboxIds.length > 0)) {
+    throw new CliUsageError(
+      "--manage-only applies to the admin role only, without --all-mailboxes or --mailbox.",
+    );
+  }
   return {
     email,
     role,
     ...(allMailboxes ? { mailbox_access: "all" } : {}),
     ...(mailboxIds.length > 0 ? { mailbox_ids: mailboxIds } : {}),
     ...(newsletterEditor ? { newsletter_role: "editor" } : {}),
+    ...(manageOnly ? { manage_only: true } : {}),
   };
 }
 
@@ -2942,9 +3408,14 @@ async function runSuppressions(
   }
   if (subcommand === "remove") {
     const email = requirePositional(parsed.positional, 2, "email");
-    // A newsletter opt-out that remains is reported, since it still blocks newsletters.
     const removal = await client.suppressions.remove(email);
     writeJson(out, removal ?? { ok: true, email });
+    return;
+  }
+  if (subcommand === "remove-batch") {
+    const emails = parsed.positional.slice(2);
+    if (emails.length === 0) throw new CliUsageError("Missing email.");
+    writeJson(out, await client.suppressions.removeBatch({ emails }));
     return;
   }
   if (subcommand === "resubscribe") {
@@ -2969,7 +3440,6 @@ function isCustomerFields(value: unknown): value is NonNullable<UpsertCustomerPa
   );
 }
 
-// The profile flags shared by create, update and upsert. Only the flags given are sent.
 async function customerProfileParams(
   options: ParsedArgs["options"],
 ): Promise<UpsertCustomerParams> {
@@ -3254,6 +3724,54 @@ function subscriberListParams(options: ParsedArgs["options"]): ListSubscribersPa
   };
 }
 
+function isOptionalNullableString(value: unknown): boolean {
+  return value === undefined || value === null || typeof value === "string";
+}
+
+function isMergeFields(value: unknown): value is MergeFields {
+  return (
+    isJsonObject(value) &&
+    Object.values(value).every(
+      (field) => field === null || ["string", "number", "boolean"].includes(typeof field),
+    )
+  );
+}
+
+function isAddSubscriberParams(value: unknown): value is AddSubscriberParams {
+  return (
+    isJsonObject(value) &&
+    typeof value["email_address"] === "string" &&
+    isOptionalNullableString(value["display_name"]) &&
+    isOptionalNullableString(value["consent_source"]) &&
+    isOptionalNullableString(value["consent_ip"]) &&
+    (value["merge_fields"] === undefined || isMergeFields(value["merge_fields"]))
+  );
+}
+
+async function batchSubscribersInput(parsed: ParsedArgs): Promise<AddSubscriberParams[]> {
+  const json = await readJsonInput(getString(parsed.options, "subscribers"));
+  const emails = parsed.positional.slice(4);
+  if (json !== undefined && emails.length > 0) {
+    throw new CliUsageError("Pass emails or --subscribers, not both.");
+  }
+  let rows: AddSubscriberParams[];
+  if (json === undefined) {
+    rows = emails.map((email) => ({ email_address: email }));
+  } else if (Array.isArray(json) && json.every(isAddSubscriberParams)) {
+    rows = json;
+  } else {
+    throw new CliUsageError(
+      "--subscribers must be a JSON array of { email_address, display_name?, merge_fields?, consent_source?, consent_ip? } objects.",
+    );
+  }
+  if (rows.length === 0)
+    throw new CliUsageError("Missing subscribers: pass emails or --subscribers.");
+  const consentSource = getString(parsed.options, "consent-source");
+  return consentSource
+    ? rows.map((row) => ({ ...row, consent_source: row.consent_source ?? consentSource }))
+    : rows;
+}
+
 async function runSubscribers(
   client: ShipmailClient,
   parsed: ParsedArgs,
@@ -3279,6 +3797,17 @@ async function runSubscribers(
         ...(name ? { display_name: name } : {}),
         ...(consentSource ? { consent_source: consentSource } : {}),
         ...(consentIp ? { consent_ip: consentIp } : {}),
+      }),
+    );
+    return;
+  }
+  if (action === "add-batch") {
+    const dryRun = getBoolean(parsed.options, "dry-run");
+    writeJson(
+      out,
+      await client.audiences.subscribers.addBatch(audienceId, {
+        subscribers: await batchSubscribersInput(parsed),
+        ...(dryRun ? { dry_run: true } : {}),
       }),
     );
     return;
@@ -3315,11 +3844,13 @@ async function runSubscribers(
     return;
   }
   if (action === "unsubscribe") {
+    const scope = getEnum(parsed.options, "scope", UNSUBSCRIBE_SCOPES);
     writeJson(
       out,
       await client.audiences.subscribers.unsubscribe(
         audienceId,
         requirePositional(parsed.positional, 4, "subscriber id"),
+        scope ? { scope } : undefined,
       ),
     );
     return;
@@ -3427,10 +3958,11 @@ async function runAudienceFeed(
   throw new CliUsageError("Unknown audiences feed command.");
 }
 
-async function welcomeStepParams(options: ParsedArgs["options"]): Promise<UpdateWelcomeStepParams> {
+async function newsletterEmailParams(
+  options: ParsedArgs["options"],
+): Promise<SaveNewsletterFlowEmailParams> {
   const subject = getString(options, "subject");
   const previewText = getString(options, "preview-text");
-  const waitMinutes = getNumber(options, "wait-minutes");
   const senderIdentityId = getString(options, "sender-identity-id");
   const stylingMode = parseStylingMode(options);
   const trackEngagement = getBoolean(options, "track-engagement");
@@ -3438,19 +3970,28 @@ async function welcomeStepParams(options: ParsedArgs["options"]): Promise<Update
   const blocksInput = getString(options, "blocks");
   const blocks = blocksInput ? await readNewsletterBlocks(blocksInput) : undefined;
   const contentMarkdown = await readNewsletterMarkdown(options);
-  if (waitMinutes !== undefined && (!Number.isInteger(waitMinutes) || waitMinutes < 0)) {
-    throw new CliUsageError("--wait-minutes must be a whole number of minutes, 0 or more.");
-  }
   return {
     ...(subject !== undefined ? { subject } : {}),
     ...(previewText !== undefined ? { preview_text: previewText } : {}),
     ...(blocks ? { blocks } : {}),
     ...(contentMarkdown !== undefined ? { content_markdown: contentMarkdown } : {}),
-    ...(waitMinutes !== undefined ? { wait_minutes: waitMinutes } : {}),
     ...(senderIdentityId !== undefined ? { sender_identity_id: senderIdentityId } : {}),
     ...(stylingMode !== undefined ? { styling_mode: stylingMode } : {}),
     ...(trackEngagement !== undefined ? { track_engagement: trackEngagement } : {}),
     ...(addUtmTags !== undefined ? { add_utm_tags: addUtmTags } : {}),
+  };
+}
+
+async function welcomeStepParams(options: ParsedArgs["options"]): Promise<UpdateWelcomeStepParams> {
+  const waitMinutes = getNumber(options, "wait-minutes");
+  if (waitMinutes !== undefined && (!Number.isInteger(waitMinutes) || waitMinutes < 0)) {
+    throw new CliUsageError("--wait-minutes must be a whole number of minutes, 0 or more.");
+  }
+  const condition = parseWelcomeCondition(options);
+  return {
+    ...(await newsletterEmailParams(options)),
+    ...(waitMinutes !== undefined ? { wait_minutes: waitMinutes } : {}),
+    ...(condition !== undefined ? { condition } : {}),
   };
 }
 
@@ -3634,7 +4175,12 @@ async function runAudiences(
     const name = getString(parsed.options, "name");
     const description = getString(parsed.options, "description");
     const view_in_browser_default = getBoolean(parsed.options, "view-in-browser-default");
+    const track_engagement_default = getBoolean(parsed.options, "track-engagement-default");
+    const publish_target_default = parsePublishTarget(parsed.options, "publish-target-default");
+    const add_utm_tags_default = getBoolean(parsed.options, "add-utm-tags-default");
+    const feedEntryUrlDefault = getString(parsed.options, "feed-entry-url-default");
     const cleanup_enabled = getBoolean(parsed.options, "cleanup");
+    const cleanup_send_last_chance = getBoolean(parsed.options, "cleanup-send-last-chance");
     const cleanup_ignored_issues = getNumber(parsed.options, "cleanup-ignored-issues");
     const cleanup_inactive_days = getNumber(parsed.options, "cleanup-inactive-days");
     const confirmation_email_copy = await emailCopyOption(
@@ -3648,9 +4194,16 @@ async function runAudiences(
         ...(name ? { name } : {}),
         ...(description ? { description } : {}),
         ...(view_in_browser_default !== undefined ? { view_in_browser_default } : {}),
+        ...(track_engagement_default !== undefined ? { track_engagement_default } : {}),
+        ...(publish_target_default !== undefined ? { publish_target_default } : {}),
+        ...(add_utm_tags_default !== undefined ? { add_utm_tags_default } : {}),
+        ...(feedEntryUrlDefault !== undefined
+          ? { feed_entry_url_default: feedEntryUrlDefault === "null" ? null : feedEntryUrlDefault }
+          : {}),
         ...(cleanup_enabled !== undefined ? { cleanup_enabled } : {}),
         ...(cleanup_ignored_issues !== undefined ? { cleanup_ignored_issues } : {}),
         ...(cleanup_inactive_days !== undefined ? { cleanup_inactive_days } : {}),
+        ...(cleanup_send_last_chance !== undefined ? { cleanup_send_last_chance } : {}),
         ...(confirmation_email_copy !== undefined ? { confirmation_email_copy } : {}),
         ...(last_chance_email_copy !== undefined ? { last_chance_email_copy } : {}),
       }),
@@ -3664,6 +4217,196 @@ async function runAudiences(
     return;
   }
   throw new CliUsageError("Unknown audiences command.");
+}
+
+async function runNewsletterFlows(
+  client: ShipmailClient,
+  parsed: ParsedArgs,
+  out: Output,
+): Promise<void> {
+  const [, command] = parsed.positional;
+  const options = parsed.options;
+  const flows = client.newsletterFlows;
+  const idempotencyKey = getString(options, "idempotency-key");
+  const methodOptions = idempotencyKey ? { idempotencyKey } : undefined;
+
+  if (command === "list") {
+    writeJson(out, await flows.list({ audience_id: getString(options, "audience-id") }));
+    return;
+  }
+  if (command === "create") {
+    const template = z
+      .enum(["empty", "welcome_series", "lead_magnet"])
+      .optional()
+      .safeParse(getString(options, "template"));
+    if (!template.success)
+      throw new CliUsageError("--template must be empty, welcome_series or lead_magnet.");
+    writeJson(
+      out,
+      await flows.create(
+        {
+          audience_id: getRequiredString(options, "audience-id"),
+          name: getRequiredString(options, "name"),
+          template: template.data,
+        },
+        methodOptions,
+      ),
+    );
+    return;
+  }
+
+  const id = requirePositional(parsed.positional, 2, "flow id");
+  switch (command) {
+    case "get":
+      writeJson(out, await flows.get(id));
+      return;
+    case "update": {
+      const status = z.enum(["on", "off"]).optional().safeParse(getString(options, "status"));
+      if (!status.success) throw new CliUsageError("--status must be on or off.");
+      writeJson(
+        out,
+        await flows.update(
+          id,
+          {
+            name: getString(options, "name"),
+            status: status.data,
+          },
+          methodOptions,
+        ),
+      );
+      return;
+    }
+    case "delete":
+      await flows.delete(id);
+      writeJson(out, { ok: true, id });
+      return;
+    case "save-draft": {
+      const revision = newsletterFlowRevision(options);
+      const graph = await readJsonInput(getRequiredString(options, "graph"));
+      if (!isJsonObject(graph)) throw new CliUsageError("--graph must be a JSON object or @file.");
+      writeJson(
+        out,
+        await client.request<NewsletterFlowVersion>({
+          method: "PUT",
+          path: `/newsletter-flows/${encodeURIComponent(id)}/draft`,
+          body: { revision, graph },
+          methodOptions,
+        }),
+      );
+      return;
+    }
+    case "publish": {
+      const revision = newsletterFlowRevision(options);
+      const timestamps = z
+        .record(z.string(), z.iso.datetime())
+        .optional()
+        .safeParse(await readJsonInput(getString(options, "email-updated-at")));
+      if (!timestamps.success) {
+        throw new CliUsageError(
+          "--email-updated-at must be a JSON object of newsletter IDs and UTC timestamps.",
+        );
+      }
+      writeJson(
+        out,
+        await flows.publish(
+          id,
+          {
+            revision,
+            email_updated_at: timestamps.data,
+            move_runs: getBoolean(options, "move-runs"),
+          },
+          methodOptions,
+        ),
+      );
+      return;
+    }
+    case "resume":
+      writeJson(out, await flows.resume(id, methodOptions));
+      return;
+    case "create-email":
+      writeJson(
+        out,
+        await flows.createEmail(id, await newsletterFlowEmailParams(options), methodOptions),
+      );
+      return;
+    case "update-email": {
+      const newsletterId = requirePositional(parsed.positional, 3, "newsletter id");
+      writeJson(
+        out,
+        await flows.updateEmail(
+          id,
+          newsletterId,
+          await newsletterFlowEmailParams(options),
+          methodOptions,
+        ),
+      );
+      return;
+    }
+    case "stats":
+      writeJson(out, await flows.stats(id, { version_id: getString(options, "version-id") }));
+      return;
+    case "list-runs": {
+      const state = z
+        .enum(["waiting", "sending", "finished", "stopped"])
+        .optional()
+        .safeParse(getString(options, "state"));
+      if (!state.success)
+        throw new CliUsageError("--state must be waiting, sending, finished or stopped.");
+      const limit = getNumber(options, "limit");
+      if (limit !== undefined && (limit < 1 || limit > 100)) {
+        throw new CliUsageError("--limit must be from 1 to 100.");
+      }
+      writeJson(
+        out,
+        await flows.listRuns(id, {
+          state: state.data,
+          subscriber_id: getString(options, "subscriber-id"),
+          limit,
+        }),
+      );
+      return;
+    }
+    case "start-runs": {
+      const values = optionValue(options, "subscriber-id");
+      const subscriberIds = isStringArray(values)
+        ? values
+        : typeof values === "string"
+          ? [values]
+          : [];
+      if (subscriberIds.length < 1 || subscriberIds.length > 100) {
+        throw new CliUsageError("Provide --subscriber-id 1 to 100 times.");
+      }
+      writeJson(out, await flows.startRuns(id, { subscriber_ids: subscriberIds }, methodOptions));
+      return;
+    }
+    case "stop-run": {
+      const runId = requirePositional(parsed.positional, 3, "run id");
+      await flows.stopRun(id, runId);
+      writeJson(out, { ok: true, id: runId });
+      return;
+    }
+    default:
+      throw new CliUsageError("Unknown newsletter-flows command.");
+  }
+}
+
+function newsletterFlowRevision(options: ParsedArgs["options"]): number {
+  const revision = getNumber(options, "revision");
+  if (revision === undefined || revision < 1) {
+    throw new CliUsageError("--revision must be a positive integer.");
+  }
+  return revision;
+}
+
+async function newsletterFlowEmailParams(
+  options: ParsedArgs["options"],
+): Promise<SaveNewsletterFlowEmailParams> {
+  const params = await newsletterEmailParams(options);
+  if (params.blocks !== undefined && params.content_markdown !== undefined) {
+    throw new CliUsageError("Provide only one of --blocks or --markdown.");
+  }
+  if (getBoolean(options, "clear-preview-text")) return { ...params, preview_text: null };
+  return params;
 }
 
 async function runNewsletterDomains(
@@ -4046,6 +4789,10 @@ const CALENDAR_FREE_BUSY_STATUSES = ["free", "busy"] as const satisfies readonly
 const CALENDAR_PRIVACIES = ["public", "private", "secret"] as const satisfies readonly NonNullable<
   CreateCalendarEventParams["privacy"]
 >[];
+const UNSUBSCRIBE_SCOPES = [
+  "organization",
+  "audience",
+] as const satisfies readonly UnsubscribeScope[];
 const CALENDAR_INVITATION_LANGUAGES = ["en", "fr", "es"] as const satisfies readonly NonNullable<
   CreateCalendarEventParams["invitation_language"]
 >[];
@@ -4089,18 +4836,30 @@ function requireIntList(options: ParsedArgs["options"], key: string): number[] {
   return values;
 }
 
+function enumValue<T extends string>(key: string, value: string, allowed: readonly T[]): T {
+  const match = allowed.find((candidate) => candidate === value);
+  if (match === undefined) {
+    throw new CliUsageError(`--${key} must be one of: ${allowed.join(", ")}.`);
+  }
+  return match;
+}
+
 function getEnum<T extends string>(
   options: ParsedArgs["options"],
   key: string,
   allowed: readonly T[],
 ): T | undefined {
   const value = getString(options, key);
-  if (value === undefined) return undefined;
-  const match = allowed.find((candidate) => candidate === value);
-  if (match === undefined) {
-    throw new CliUsageError(`--${key} must be one of: ${allowed.join(", ")}.`);
-  }
-  return match;
+  return value === undefined ? undefined : enumValue(key, value, allowed);
+}
+
+function getEnumList<T extends string>(
+  options: ParsedArgs["options"],
+  key: string,
+  allowed: readonly T[],
+): T[] | undefined {
+  const values = getStringList(options, key);
+  return values.length > 0 ? values.map((value) => enumValue(key, value, allowed)) : undefined;
 }
 
 function getConferencingProvider(
@@ -4110,6 +4869,30 @@ function getConferencingProvider(
   if (value === undefined) return undefined;
   if (value === "none") return null;
   return getEnum(options, "conferencing-provider", CONFERENCING_PROVIDER_IDS);
+}
+
+function isBookingPageQuestionInput(value: unknown): value is BookingPageQuestionInput {
+  if (!isJsonObject(value)) return false;
+  const { id, label, type, required } = value;
+  return (
+    (id === undefined || typeof id === "string") &&
+    typeof label === "string" &&
+    BOOKING_PAGE_QUESTION_TYPES.some((candidate) => candidate === type) &&
+    (required === undefined || typeof required === "boolean")
+  );
+}
+
+async function readBookingPageQuestions(
+  options: ParsedArgs["options"],
+): Promise<readonly BookingPageQuestionInput[] | undefined> {
+  const parsed = await readJsonInput(getString(options, "questions"));
+  if (parsed === undefined) return undefined;
+  if (!Array.isArray(parsed) || !parsed.every(isBookingPageQuestionInput)) {
+    throw new CliUsageError(
+      `--questions must be a JSON array of { id?, label, type, required? } objects whose type is one of: ${BOOKING_PAGE_QUESTION_TYPES.join(", ")}.`,
+    );
+  }
+  return parsed;
 }
 
 function isReminderArray(value: unknown): value is readonly Reminder[] {
@@ -4207,6 +4990,7 @@ async function runCalendarEvents(
       to: getRequiredString(options, "to"),
       expand: getBoolean(options, "expand"),
       calendar_id: getString(options, "calendar-id"),
+      q: getString(options, "search"),
       cursor: getString(options, "cursor"),
       limit: getNumber(options, "limit"),
     };
@@ -4300,6 +5084,108 @@ function parseBookingLinkRanges(
   });
 }
 
+function getNullableNumber(options: ParsedArgs["options"], key: string): number | null | undefined {
+  if (getString(options, key) === "none") return null;
+  return getNumber(options, key);
+}
+
+function getNullableNumberChoice<T extends number>(
+  options: ParsedArgs["options"],
+  key: string,
+  allowed: readonly T[],
+): T | null | undefined {
+  const value = getNullableNumber(options, key);
+  if (value === undefined || value === null) return value;
+  const choice = allowed.find((candidate) => candidate === value);
+  if (choice === undefined) {
+    throw new CliUsageError(`--${key} must be one of: ${allowed.join(", ")}, none.`);
+  }
+  return choice;
+}
+
+function getDurationOptions(options: ParsedArgs["options"]): number[] | undefined {
+  if (getString(options, "duration-options") === "none") return [];
+  const values = getIntList(options, "duration-options");
+  return values.length > 0 ? values : undefined;
+}
+
+async function getFollowUpMessage(
+  options: ParsedArgs["options"],
+): Promise<string | null | undefined> {
+  const value = getString(options, "follow-up-message");
+  if (value === "none") return null;
+  return readTextInput(value);
+}
+
+function isTimeInterval(value: unknown): value is BookingPageTimeInterval {
+  return (
+    isJsonObject(value) &&
+    Number.isInteger(value.start_minutes) &&
+    Number.isInteger(value.end_minutes)
+  );
+}
+
+function isWeeklyInterval(value: unknown): value is BookingPageWeeklyInterval {
+  return isJsonObject(value) && Number.isInteger(value.day) && isTimeInterval(value);
+}
+
+function isDateOverride(value: unknown): value is BookingPageDateOverride {
+  return (
+    isJsonObject(value) &&
+    typeof value.start_date === "string" &&
+    typeof value.end_date === "string" &&
+    Array.isArray(value.intervals) &&
+    value.intervals.every(isTimeInterval)
+  );
+}
+
+async function readWeeklyHours(
+  options: ParsedArgs["options"],
+): Promise<readonly BookingPageWeeklyInterval[] | null | undefined> {
+  const parsed = await readJsonInput(getString(options, "weekly-hours"));
+  if (parsed === undefined || parsed === null) return parsed;
+  if (!Array.isArray(parsed) || !parsed.every(isWeeklyInterval)) {
+    throw new CliUsageError(
+      "--weekly-hours must be a JSON array of { day, start_minutes, end_minutes } objects.",
+    );
+  }
+  return parsed;
+}
+
+async function readDateOverrides(
+  options: ParsedArgs["options"],
+): Promise<readonly BookingPageDateOverride[] | undefined> {
+  const parsed = await readJsonInput(getString(options, "date-overrides"));
+  if (parsed === undefined) return undefined;
+  if (!Array.isArray(parsed) || !parsed.every(isDateOverride)) {
+    throw new CliUsageError(
+      "--date-overrides must be a JSON array of { start_date, end_date, intervals: [{ start_minutes, end_minutes }] } objects.",
+    );
+  }
+  return parsed;
+}
+
+async function readBookingPageScheduling(options: ParsedArgs["options"]) {
+  return {
+    duration_options: getDurationOptions(options),
+    weekly_hours: await readWeeklyHours(options),
+    date_overrides: await readDateOverrides(options),
+    max_bookings_per_day: getNullableNumber(options, "max-bookings-per-day"),
+    max_bookings_per_week: getNullableNumber(options, "max-bookings-per-week"),
+    reminder_minutes_before: getNullableNumberChoice(
+      options,
+      "reminder-minutes-before",
+      BOOKING_PAGE_REMINDER_MINUTES,
+    ),
+    follow_up_minutes_after: getNullableNumberChoice(
+      options,
+      "follow-up-minutes-after",
+      BOOKING_PAGE_FOLLOW_UP_MINUTES,
+    ),
+    follow_up_message: await getFollowUpMessage(options),
+  };
+}
+
 function getMaxBookings(options: ParsedArgs["options"]): number | null | undefined {
   if (getString(options, "max-bookings") === "unlimited") return null;
   return getNumber(options, "max-bookings");
@@ -4382,6 +5268,36 @@ async function runBookingLinks(
   throw new CliUsageError("Unknown booking-links command.");
 }
 
+async function runBookingSettings(
+  client: ShipmailClient,
+  parsed: ParsedArgs,
+  out: Output,
+): Promise<void> {
+  const subcommand = parsed.positional[1];
+  if (subcommand === "get") {
+    writeJson(out, await client.bookingSettings.get());
+    return;
+  }
+  if (subcommand === "update") {
+    const sites = getStringList(parsed.options, "embed-site");
+    const clearSites = getBoolean(parsed.options, "clear-embed-sites") === true;
+    if (clearSites && sites.length > 0) {
+      throw new CliUsageError("Use --embed-site or --clear-embed-sites.");
+    }
+    writeJson(
+      out,
+      await client.bookingSettings.update({
+        accent: getString(parsed.options, "accent"),
+        corners: getEnum(parsed.options, "corners", ["round", "soft", "square"] as const),
+        show_badge: getBoolean(parsed.options, "show-badge"),
+        ...(clearSites || sites.length ? { embed_allowed_sites: sites } : {}),
+      }),
+    );
+    return;
+  }
+  throw new CliUsageError("Unknown booking-settings command.");
+}
+
 async function runBookingPages(
   client: ShipmailClient,
   parsed: ParsedArgs,
@@ -4400,14 +5316,25 @@ async function runBookingPages(
     return;
   }
   if (subcommand === "create") {
+    const scheduling = await readBookingPageScheduling(options);
+    const hasWeeklyHours = Boolean(scheduling.weekly_hours);
+    const days = getIntList(options, "availability-days");
     const params: CreateBookingPageParams = {
       name: getRequiredString(options, "name"),
       mailbox: getRequiredString(options, "mailbox"),
       slug: getRequiredString(options, "slug"),
       duration_minutes: requireNumber(options, "duration-minutes"),
-      availability_days: requireIntList(options, "availability-days"),
-      window_start_minutes: requireNumber(options, "window-start-minutes"),
-      window_end_minutes: requireNumber(options, "window-end-minutes"),
+      availability_days: hasWeeklyHours
+        ? days.length > 0
+          ? days
+          : undefined
+        : requireIntList(options, "availability-days"),
+      window_start_minutes: hasWeeklyHours
+        ? getNumber(options, "window-start-minutes")
+        : requireNumber(options, "window-start-minutes"),
+      window_end_minutes: hasWeeklyHours
+        ? getNumber(options, "window-end-minutes")
+        : requireNumber(options, "window-end-minutes"),
       timezone: getRequiredString(options, "timezone"),
       lock_timezone: getBoolean(options, "lock-timezone"),
       description: getString(options, "description"),
@@ -4416,6 +5343,10 @@ async function runBookingPages(
       max_advance_days: getNumber(options, "max-advance-days"),
       conferencing_provider: getConferencingProvider(options),
       active: getBoolean(options, "active"),
+      notify_host: getBoolean(options, "notify-host"),
+      require_email_verification: getBoolean(options, "require-email-verification"),
+      questions: await readBookingPageQuestions(options),
+      ...scheduling,
     };
     writeJson(out, await client.bookingPages.create(params));
     return;
@@ -4434,6 +5365,7 @@ async function runBookingPages(
       await client.bookingPages.slots(id, {
         from: getString(options, "from"),
         to: getString(options, "to"),
+        duration: getNumber(options, "duration"),
       }),
     );
     return;
@@ -4457,6 +5389,10 @@ async function runBookingPages(
       max_advance_days: getNumber(options, "max-advance-days"),
       conferencing_provider: getConferencingProvider(options),
       active: getBoolean(options, "active"),
+      notify_host: getBoolean(options, "notify-host"),
+      require_email_verification: getBoolean(options, "require-email-verification"),
+      questions: await readBookingPageQuestions(options),
+      ...(await readBookingPageScheduling(options)),
     };
     writeJson(out, await client.bookingPages.update(id, params));
     return;
@@ -4547,21 +5483,34 @@ function writeError(err: unknown, errOut: Output): void {
     const shipmailError = err;
     const status = shipmailError.status !== undefined ? ` (HTTP ${shipmailError.status})` : "";
     const requestId = shipmailError.requestId ? ` request_id=${shipmailError.requestId}` : "";
-    // The tracking row an interrupted send left behind, so the operator can look
-    // it up instead of running the send again.
     const messageId =
       shipmailError instanceof ReconciliationRequiredError && shipmailError.messageId
         ? ` message_id=${shipmailError.messageId}`
         : "";
-    errOut.write(`Error: ${shipmailError.message}${status}${requestId}${messageId}\n`);
+    const message = shipmailError.outcomeUnknown
+      ? "Shipmail could not confirm the outcome. Check the original operation before submitting it again."
+      : shipmailError.status === 503
+        ? "Shipmail is temporarily unavailable. Check https://status.shipmail.to."
+        : shipmailError.message;
+    const code = shipmailError.code === "service_unavailable" ? " code=service_unavailable" : "";
+    errOut.write(`Error: ${message}${status}${requestId}${messageId}${code}\n`);
+    const retryAfter = shipmailError.retryAfter;
+    if (
+      shipmailError.retryable &&
+      retryAfter !== undefined &&
+      Number.isSafeInteger(Math.ceil(retryAfter)) &&
+      retryAfter >= 0
+    ) {
+      errOut.write(
+        `Retry after ${Math.ceil(retryAfter)} seconds. Reuse the original idempotency key for a supported write.\n`,
+      );
+    }
     if (shipmailError instanceof ValidationError || shipmailError instanceof ConflictError) {
       for (const detail of shipmailError.details ?? []) {
         const code = detail.code ? ` (${detail.code})` : "";
         errOut.write(`  ${detail.field}: ${detail.message}${code}\n`);
       }
     }
-    // A refusal the organization owner can lift in Shipmail: print where, so a person or an agent
-    // reading the output can pass the link on.
     if (shipmailError.actionUrl) {
       const reason = shipmailError.reason ? ` (${shipmailError.reason})` : "";
       errOut.write(`Ask the organization owner to open${reason}: ${shipmailError.actionUrl}\n`);
@@ -4606,6 +5555,11 @@ export async function runCli(
       return 0;
     }
 
+    if (command === "docs") {
+      await runDocsSearch(parsed, options, out);
+      return 0;
+    }
+
     if (command === "capabilities") {
       const response = await rawApiRequest(
         parsed,
@@ -4628,6 +5582,11 @@ export async function runCli(
       return 0;
     }
 
+    if (command === "skills") {
+      await runSkills(parsed, options, out);
+      return 0;
+    }
+
     if (command === "login") {
       await runLogin(parsed, options, out);
       return 0;
@@ -4646,6 +5605,7 @@ export async function runCli(
     else if (command === "members") await runMembers(client, parsed, out);
     else if (command === "inbox") await runInbox(client, parsed, out);
     else if (command === "messages") await runMessages(client, parsed, out);
+    else if (command === "threads") await runThreads(client, parsed, out);
     else if (command === "scheduled-messages") await runScheduledMessages(client, parsed, out);
     else if (command === "reply-scans") await runReplyScans(client, parsed, out);
     else if (command === "webhooks") await runWebhooks(client, parsed, out);
@@ -4663,9 +5623,11 @@ export async function runCli(
       await runNewsletterAssets(client, parsed, out, options.fetch ?? globalThis.fetch);
     else if (command === "newsletter-sender-identities")
       await runNewsletterSenderIdentities(client, parsed, out);
+    else if (command === "newsletter-flows") await runNewsletterFlows(client, parsed, out);
     else if (command === "newsletter-domains") await runNewsletterDomains(client, parsed, out);
     else if (command === "audiences") await runAudiences(client, parsed, out);
     else if (command === "calendar") await runCalendar(client, parsed, out);
+    else if (command === "booking-settings") await runBookingSettings(client, parsed, out);
     else if (command === "booking-pages") await runBookingPages(client, parsed, out);
     else if (command === "booking-links") await runBookingLinks(client, parsed, out);
     else throw new CliUsageError(`Unknown command: ${command}.`);

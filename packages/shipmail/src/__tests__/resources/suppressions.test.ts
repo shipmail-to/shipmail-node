@@ -3,7 +3,11 @@ import { describe, expect, test } from "bun:test";
 import { ShipmailClient } from "../../client.js";
 import { ConflictError } from "../../errors.js";
 import type { PaginatedResponse } from "../../types/common.js";
-import type { Suppression, SuppressionEntry } from "../../types/suppression.js";
+import type {
+  RemoveSuppressionsBatchResult,
+  Suppression,
+  SuppressionEntry,
+} from "../../types/suppression.js";
 
 function createClient(
   handler: (input: string | URL | Request, init?: RequestInit) => Response | Promise<Response>,
@@ -23,6 +27,8 @@ const mockSuppression: Suppression = {
   reason: "hard_bounce",
   scope: "all",
   expires_at: null,
+  paused: false,
+  paused_until: null,
   created_at: "2025-01-01T00:00:00Z",
 };
 
@@ -106,6 +112,8 @@ describe("Suppressions", () => {
             reason: "unsubscribe",
             scope: "marketing",
             expires_at: null,
+            paused: false,
+            paused_until: null,
             created_at: "2025-01-02T00:00:00Z",
             newsletter_id: "nws_123",
             test_send: false,
@@ -217,6 +225,38 @@ describe("Suppressions", () => {
       if (error instanceof ConflictError) {
         expect(error.details?.[0]?.code).toBe("consent_opt_out");
       }
+    });
+  });
+
+  describe("removeBatch", () => {
+    test("sends POST /suppressions/batch-remove and returns the results", async () => {
+      const response: RemoveSuppressionsBatchResult = {
+        results: [
+          {
+            email_address: "bounced@example.com",
+            outcome: "removed",
+            newsletter_optout_remains: false,
+          },
+          {
+            email_address: "reader@example.com",
+            outcome: "skipped_consent_opt_out",
+            newsletter_optout_remains: true,
+          },
+        ],
+      };
+      const client = createClient(async (input, init) => {
+        expect(init?.method).toBe("POST");
+        expect(new URL(String(input)).pathname).toBe("/v1/suppressions/batch-remove");
+        expect(JSON.parse(String(init?.body))).toEqual({
+          emails: ["bounced@example.com", "reader@example.com"],
+        });
+        return Response.json(response);
+      });
+
+      const result = await client.suppressions.removeBatch({
+        emails: ["bounced@example.com", "reader@example.com"],
+      });
+      expect(result).toEqual(response);
     });
   });
 

@@ -40,6 +40,7 @@ class CalendarEvents extends ApiResource {
         to: params.to,
         expand: params.expand,
         calendar_id: params.calendar_id,
+        q: params.q,
         cursor: params.cursor,
         limit: params.limit,
       },
@@ -54,6 +55,7 @@ class CalendarEvents extends ApiResource {
       to: params.to,
       expand: params.expand,
       calendar_id: params.calendar_id,
+      q: params.q,
       limit: params.limit,
     });
   }
@@ -112,7 +114,7 @@ export class Calendar extends ApiResource {
         duration: params.duration,
         interval: params.interval,
         timezone: params.timezone,
-        days: params.days ? params.days.join(",") : undefined,
+        days: params.days,
         window_start: params.window_start,
         window_end: params.window_end,
         buffer: params.buffer,

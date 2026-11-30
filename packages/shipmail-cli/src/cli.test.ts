@@ -49,6 +49,70 @@ async function readJsonBody(init: RequestInit | undefined): Promise<unknown> {
 describe("shipmail CLI", () => {
   const opaqueCalendarEventId = "evt:opaque.123";
 
+  test("updates booking settings with explicit false and multiple embed sites", async () => {
+    const stdout = createOutput();
+    const code = await runCli(
+      [
+        "booking-settings",
+        "update",
+        "--corners",
+        "soft",
+        "--show-badge",
+        "false",
+        "--embed-site",
+        "example.com",
+        "--embed-site",
+        "partner.example",
+      ],
+      {
+        stdout: stdout.out,
+        env: { SHIPMAIL_API_KEY: "sm_live_test" },
+        fetch: stubFetch(async (input, init) => {
+          expect(new URL(String(input)).pathname).toBe("/api/v1/booking-settings");
+          expect(init?.method).toBe("PATCH");
+          expect(await readJsonBody(init)).toEqual({
+            corners: "soft",
+            show_badge: false,
+            embed_allowed_sites: ["example.com", "partner.example"],
+          });
+          return jsonResponse({ entitled: true });
+        }),
+      },
+    );
+    expect(code).toBe(0);
+    expect(stdout.text()).toContain('"entitled": true');
+  });
+
+  test("assigns a conversation with thread-attention --assign-to", async () => {
+    const requests: CapturedRequest[] = [];
+    const fetch = stubFetch((input, init) => {
+      requests.push({ url: new URL(String(input)), init });
+      return jsonResponse({ object: "inbox_thread_attention", assigned_member_id: null });
+    });
+    const env = { SHIPMAIL_API_KEY: "sm_test", SHIPMAIL_BASE_URL: "https://api.shipmail.to/v1" };
+
+    expect(
+      await runCli(["inbox", "thread-attention", "mbx_123", "thr_123", "--assign-to", "mem_123"], {
+        env,
+        fetch,
+        stdout: createOutput().out,
+      }),
+    ).toBe(0);
+    expect(
+      await runCli(["inbox", "thread-attention", "mbx_123", "thr_123", "--assign-to", "null"], {
+        env,
+        fetch,
+        stdout: createOutput().out,
+      }),
+    ).toBe(0);
+    expect(requests.map((request) => request.url.pathname)).toEqual([
+      "/v1/mailboxes/mbx_123/inbox/threads/thr_123",
+      "/v1/mailboxes/mbx_123/inbox/threads/thr_123",
+    ]);
+    expect(await readJsonBody(requests[0]?.init)).toEqual({ assigned_member_id: "mem_123" });
+    expect(await readJsonBody(requests[1]?.init)).toEqual({ assigned_member_id: null });
+  });
+
   test("prints help without requiring an API key", async () => {
     const stdout = createOutput();
     const stderr = createOutput();
@@ -58,6 +122,7 @@ describe("shipmail CLI", () => {
     expect(code).toBe(0);
     expect(stderr.text()).toBe("");
     expect(stdout.text()).toContain("shipmail status");
+    expect(stdout.text()).toContain("shipmail docs search");
     expect(stdout.text()).toContain("shipmail capabilities");
     expect(stdout.text()).toContain("shipmail api <METHOD> <PATH>");
     expect(stdout.text()).toContain("shipmail automations create");
@@ -67,6 +132,7 @@ describe("shipmail CLI", () => {
     expect(stdout.text()).toContain("shipmail members list");
     expect(stdout.text()).toContain("shipmail members invite <email> --role admin|member");
     expect(stdout.text()).toContain("shipmail members mailboxes grant <member-id> <mailbox-id>");
+    expect(stdout.text()).toContain("shipmail members manage-only <member-id> on|off");
     expect(stdout.text()).toContain("role is owner, admin, or member");
     expect(stdout.text()).toContain("selected IDs may be limited");
     expect(stdout.text()).toContain("shipmail inbox list <mailbox-id>");
@@ -82,6 +148,11 @@ describe("shipmail CLI", () => {
     expect(stdout.text()).toContain("--add-utm-tags <true|false>");
     expect(stdout.text()).toContain("--view-in-browser <true|false>");
     expect(stdout.text()).toContain("--view-in-browser-default <true|false>");
+    expect(stdout.text()).toContain("--publish-target-default <email_and_website|email|website>");
+    expect(stdout.text()).toContain("--add-utm-tags-default <true|false>");
+    expect(stdout.text()).toContain("--feed-entry-url-default <url|null>");
+    expect(stdout.text()).toContain("--track-engagement-default <true|false>");
+    expect(stdout.text()).toContain("--cleanup-send-last-chance <true|false>");
     expect(stdout.text()).toContain("accept bare text or sanitized inline HTML");
   });
 
@@ -147,6 +218,46 @@ describe("shipmail CLI", () => {
       expect(isMainModule(pathToFileURL(target).href, link)).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.each([false, true])("searches docs with the API key (JSON: %s)", async (json) => {
+    const stdout = createOutput();
+    const result = {
+      object: "list",
+      data: [
+        {
+          object: "docs_result",
+          title: "Domains",
+          heading: "Verify a domain",
+          text: "Run a DNS verification check.",
+          url: "https://shipmail.to/docs/api/domains#verify-a-domain",
+        },
+      ],
+    };
+    const code = await runCli(
+      ["docs", "search", "verify a domain", "--limit", "3", ...(json ? ["--json"] : [])],
+      {
+        stdout: stdout.out,
+        env: { SHIPMAIL_API_KEY: "sm_live_test" },
+        fetch: stubFetch((input, init) => {
+          const url = new URL(String(input));
+          expect(url.pathname).toBe("/api/v1/docs/search");
+          expect(url.searchParams.get("q")).toBe("verify a domain");
+          expect(url.searchParams.get("limit")).toBe("3");
+          expect(init?.method).toBe("GET");
+          expect(headersFrom(init).get("Authorization")).toBe("Bearer sm_live_test");
+          return jsonResponse(result);
+        }),
+      },
+    );
+    expect(code).toBe(0);
+    if (json) {
+      expect(JSON.parse(stdout.text())).toEqual(result);
+    } else {
+      expect(stdout.text()).toBe(
+        "Domains · Verify a domain\nhttps://shipmail.to/docs/api/domains#verify-a-domain\n",
+      );
     }
   });
 
@@ -573,6 +684,54 @@ describe("shipmail CLI", () => {
     });
     expect(code).not.toBe(0);
     expect(stderr.text()).toContain("email: Resubscribe the subscriber instead. (consent_opt_out)");
+  });
+
+  test("removes several suppressions at once and prints each result", async () => {
+    const stdout = createOutput();
+    let captured: CapturedRequest | undefined;
+    const response = {
+      results: [
+        {
+          email_address: "bounced@example.com",
+          outcome: "removed",
+          newsletter_optout_remains: false,
+        },
+        {
+          email_address: "reader@example.com",
+          outcome: "skipped_consent_opt_out",
+          newsletter_optout_remains: true,
+        },
+      ],
+    };
+    const code = await runCli(
+      ["suppressions", "remove-batch", "bounced@example.com", "reader@example.com"],
+      {
+        stdout: stdout.out,
+        env: { SHIPMAIL_API_KEY: "sm_live_test" },
+        fetch: stubFetch(async (input, init) => {
+          captured = { url: new URL(String(input)), init };
+          return jsonResponse(response);
+        }),
+      },
+    );
+    expect(code).toBe(0);
+    expect(captured?.init?.method).toBe("POST");
+    expect(captured?.url.pathname).toBe("/api/v1/suppressions/batch-remove");
+    expect(JSON.parse(String(captured?.init?.body))).toEqual({
+      emails: ["bounced@example.com", "reader@example.com"],
+    });
+    expect(JSON.parse(stdout.text())).toEqual(response);
+  });
+
+  test("refuses remove-batch without an address", async () => {
+    const stderr = createOutput();
+    const code = await runCli(["suppressions", "remove-batch"], {
+      stderr: stderr.out,
+      env: { SHIPMAIL_API_KEY: "sm_live_test" },
+      fetch: stubFetch(async () => jsonResponse({})),
+    });
+    expect(code).not.toBe(0);
+    expect(stderr.text()).toContain("Missing email.");
   });
 
   test("lists suppressions of a stream scope but adds only all or marketing", async () => {
@@ -1094,6 +1253,69 @@ describe("shipmail CLI", () => {
     expect(stderr.text()).toContain("Use either --all-mailboxes or --mailbox, not both.");
   });
 
+  test("invites an admin as Manage only and refuses mailboxes with it", async () => {
+    let body: unknown;
+    const code = await runCli(
+      ["members", "invite", "setup@agency.test", "--role", "admin", "--manage-only"],
+      {
+        stdout: createOutput().out,
+        env: { SHIPMAIL_API_KEY: "sm_live_test" },
+        fetch: stubFetch(async (_input, init) => {
+          body = await readJsonBody(init);
+          return jsonResponse({}, { status: 201 });
+        }),
+      },
+    );
+    expect(code).toBe(0);
+    expect(body).toEqual({ email: "setup@agency.test", role: "admin", manage_only: true });
+
+    const stderr = createOutput();
+    const refused = await runCli(
+      [
+        "members",
+        "invite",
+        "setup@agency.test",
+        "--role",
+        "admin",
+        "--manage-only",
+        "--all-mailboxes",
+      ],
+      { stderr: stderr.out, env: { SHIPMAIL_API_KEY: "sm_live_test" } },
+    );
+    expect(refused).toBe(1);
+    expect(stderr.text()).toContain("--manage-only applies to the admin role only");
+  });
+
+  test("switches a member to Manage only and back", async () => {
+    const requests: { readonly path: string; readonly body: unknown }[] = [];
+    const fetch = stubFetch(async (input, init) => {
+      expect(init?.method).toBe("PUT");
+      requests.push({ path: new URL(String(input)).pathname, body: await readJsonBody(init) });
+      return jsonResponse({});
+    });
+    const options = {
+      stdout: createOutput().out,
+      env: { SHIPMAIL_API_KEY: "sm_live_test" },
+      fetch,
+    };
+
+    expect(await runCli(["members", "manage-only", "mem_sam", "on"], options)).toBe(0);
+    expect(await runCli(["members", "manage-only", "mem_sam", "off"], options)).toBe(0);
+    expect(requests).toEqual([
+      { path: "/api/v1/members/mem_sam/manage-only", body: { manage_only: true } },
+      { path: "/api/v1/members/mem_sam/manage-only", body: { manage_only: false } },
+    ]);
+
+    const stderr = createOutput();
+    expect(
+      await runCli(["members", "manage-only", "mem_sam", "maybe"], {
+        stderr: stderr.out,
+        env: { SHIPMAIL_API_KEY: "sm_live_test" },
+      }),
+    ).toBe(1);
+    expect(stderr.text()).toContain("Use on or off.");
+  });
+
   test("rejects an unknown invitation role", async () => {
     const stderr = createOutput();
     const code = await runCli(["members", "invite", "ops@example.com", "--role", "owner"], {
@@ -1384,6 +1606,8 @@ describe("shipmail CLI", () => {
         "# Hello",
         "--wait-minutes",
         "60",
+        "--condition",
+        "clicked",
       ]),
     ).toBe(0);
     expect(
@@ -1395,6 +1619,8 @@ describe("shipmail CLI", () => {
         "nwswstp_1",
         "--wait-minutes",
         "0",
+        "--condition",
+        "everyone",
       ]),
     ).toBe(0);
     expect(await run(["audiences", "welcome", "remove-step", "aud_1", "nwswstp_1"])).toBe(0);
@@ -1409,12 +1635,17 @@ describe("shipmail CLI", () => {
       {
         path: "/api/v1/audiences/aud_1/welcome-sequence/steps",
         method: "POST",
-        body: { subject: "Welcome", content_markdown: "# Hello", wait_minutes: 60 },
+        body: {
+          subject: "Welcome",
+          content_markdown: "# Hello",
+          wait_minutes: 60,
+          condition: "clicked",
+        },
       },
       {
         path: "/api/v1/audiences/aud_1/welcome-sequence/steps/nwswstp_1",
         method: "PATCH",
-        body: { wait_minutes: 0 },
+        body: { wait_minutes: 0, condition: null },
       },
       {
         path: "/api/v1/audiences/aud_1/welcome-sequence/steps/nwswstp_1",
@@ -1605,6 +1836,141 @@ describe("shipmail CLI", () => {
       display_name: "Jane",
     });
     expect(JSON.parse(stdout.text()).outcome).toBe("created");
+  });
+
+  test("checks a batch of subscribers with --dry-run", async () => {
+    const stdout = createOutput();
+    let captured: CapturedRequest | undefined;
+
+    const code = await runCli(
+      [
+        "audiences",
+        "subscribers",
+        "add-batch",
+        "aud_1",
+        "jane@example.com",
+        "alex@gamil.com",
+        "--consent-source",
+        "Signup form",
+        "--dry-run",
+      ],
+      {
+        stdout: stdout.out,
+        env: { SHIPMAIL_API_KEY: "sm_live_test" },
+        fetch: stubFetch(async (input, init) => {
+          captured = { url: new URL(String(input)), init };
+          return jsonResponse({
+            dry_run: true,
+            results: [
+              { email_address: "jane@example.com", outcome: "created" },
+              {
+                email_address: "alex@gamil.com",
+                outcome: "skipped_invalid",
+                reason: "typo",
+                suggestion: "alex@gmail.com",
+              },
+            ],
+          });
+        }),
+      },
+    );
+
+    expect(code).toBe(0);
+    expect(captured?.url.href).toBe("https://shipmail.to/api/v1/audiences/aud_1/subscribers/batch");
+    expect(await readJsonBody(captured?.init)).toEqual({
+      subscribers: [
+        { email_address: "jane@example.com", consent_source: "Signup form" },
+        { email_address: "alex@gamil.com", consent_source: "Signup form" },
+      ],
+      dry_run: true,
+    });
+    expect(JSON.parse(stdout.text()).results[1].suggestion).toBe("alex@gmail.com");
+  });
+
+  test("adds a batch of subscribers from --subscribers JSON", async () => {
+    let captured: CapturedRequest | undefined;
+
+    const code = await runCli(
+      [
+        "audiences",
+        "subscribers",
+        "add-batch",
+        "aud_1",
+        "--subscribers",
+        '[{"email_address":"jane@example.com","display_name":"Jane","merge_fields":{"plan":"pro"}}]',
+      ],
+      {
+        stdout: createOutput().out,
+        env: { SHIPMAIL_API_KEY: "sm_live_test" },
+        fetch: stubFetch(async (input, init) => {
+          captured = { url: new URL(String(input)), init };
+          return jsonResponse({
+            results: [{ email_address: "jane@example.com", outcome: "created" }],
+          });
+        }),
+      },
+    );
+
+    expect(code).toBe(0);
+    expect(await readJsonBody(captured?.init)).toEqual({
+      subscribers: [
+        { email_address: "jane@example.com", display_name: "Jane", merge_fields: { plan: "pro" } },
+      ],
+    });
+  });
+
+  test("refuses --subscribers that is not an array of subscriber objects", async () => {
+    const stderr = createOutput();
+    const code = await runCli(
+      ["audiences", "subscribers", "add-batch", "aud_1", "--subscribers", '[{"email":"a@b.co"}]'],
+      { stderr: stderr.out, env: { SHIPMAIL_API_KEY: "sm_live_test" } },
+    );
+
+    expect(code).toBe(1);
+    expect(stderr.text()).toContain("--subscribers must be a JSON array");
+  });
+
+  test("unsubscribes a subscriber from one audience with --scope audience", async () => {
+    const stdout = createOutput();
+    let captured: CapturedRequest | undefined;
+
+    const code = await runCli(
+      ["audiences", "subscribers", "unsubscribe", "aud_1", "audmem_1", "--scope", "audience"],
+      {
+        stdout: stdout.out,
+        env: { SHIPMAIL_API_KEY: "sm_live_test" },
+        fetch: stubFetch(async (input, init) => {
+          captured = { url: new URL(String(input)), init };
+          return jsonResponse({ object: "subscriber", id: "audmem_1", status: "unsubscribed" });
+        }),
+      },
+    );
+
+    expect(code).toBe(0);
+    expect(captured?.url.href).toBe(
+      "https://shipmail.to/api/v1/audiences/aud_1/subscribers/audmem_1/unsubscribe",
+    );
+    expect(captured?.init?.method).toBe("POST");
+    expect(await readJsonBody(captured?.init)).toEqual({ scope: "audience" });
+  });
+
+  test("refuses an unknown unsubscribe scope", async () => {
+    const stderr = createOutput();
+    let called = false;
+    const code = await runCli(
+      ["audiences", "subscribers", "unsubscribe", "aud_1", "audmem_1", "--scope", "all"],
+      {
+        stderr: stderr.out,
+        env: { SHIPMAIL_API_KEY: "sm_live_test" },
+        fetch: stubFetch(async () => {
+          called = true;
+          return jsonResponse({});
+        }),
+      },
+    );
+    expect(code).not.toBe(0);
+    expect(called).toBe(false);
+    expect(stderr.text()).toContain("scope");
   });
 
   test("resubscribes a subscriber with consent source", async () => {
@@ -2073,6 +2439,107 @@ describe("shipmail CLI", () => {
       sender: "newsletter@example.com",
       recipient: "nabeel@example.com",
     });
+  });
+
+  test("adds a forwarding destination only for inbox rules", async () => {
+    const requests: CapturedRequest[] = [];
+    const stdout = createOutput();
+    const env = { SHIPMAIL_API_KEY: "sm_test", SHIPMAIL_BASE_URL: "https://api.shipmail.to/v1" };
+    const fetch = stubFetch(async (input, init) => {
+      requests.push({ url: new URL(String(input)), init });
+      return jsonResponse({ object: "mailbox_forwarding", rules_only: true });
+    });
+
+    await runCli(
+      [
+        "mailboxes",
+        "forwarding-add",
+        "mbx_123",
+        "--destination",
+        "accountant@example.net",
+        "--rules-only",
+      ],
+      { stdout: stdout.out, env, fetch },
+    );
+
+    expect(await readJsonBody(requests[0]?.init)).toEqual({
+      destination: "accountant@example.net",
+      sender: null,
+      recipient: null,
+      rules_only: true,
+    });
+  });
+
+  test("passes --skip-automated to forwarding-add only when set", async () => {
+    const requests: CapturedRequest[] = [];
+    const stdout = createOutput();
+    const env = { SHIPMAIL_API_KEY: "sm_test", SHIPMAIL_BASE_URL: "https://api.shipmail.to/v1" };
+    const fetch = stubFetch(async (input, init) => {
+      requests.push({ url: new URL(String(input)), init });
+      return jsonResponse({ object: "mailbox_forwarding", skip_automated: false });
+    });
+    const add = (extra: readonly string[]) =>
+      runCli(
+        ["mailboxes", "forwarding-add", "mbx_123", "--destination", "me@yahoo.example", ...extra],
+        { stdout: stdout.out, env, fetch },
+      );
+
+    await add(["--skip-automated", "false"]);
+    await add([]);
+
+    expect(await readJsonBody(requests[0]?.init)).toEqual({
+      destination: "me@yahoo.example",
+      sender: null,
+      recipient: null,
+      skip_automated: false,
+    });
+    expect(await readJsonBody(requests[1]?.init)).toEqual({
+      destination: "me@yahoo.example",
+      sender: null,
+      recipient: null,
+    });
+  });
+  test("lists, adds, and removes mailbox aliases", async () => {
+    const requests: CapturedRequest[] = [];
+    const stdout = createOutput();
+    const env = { SHIPMAIL_API_KEY: "sm_test", SHIPMAIL_BASE_URL: "https://api.shipmail.to/v1" };
+    const fetch = stubFetch(async (input, init) => {
+      requests.push({ url: new URL(String(input)), init });
+      if (init?.method === "DELETE") return new Response(null, { status: 204 });
+      return jsonResponse({ object: "mailbox_alias_list", data: [] });
+    });
+
+    await runCli(["mailboxes", "aliases", "mbx_123"], { stdout: stdout.out, env, fetch });
+    await runCli(
+      [
+        "mailboxes",
+        "alias-add",
+        "mbx_123",
+        "--address",
+        "sales",
+        "--domain-id",
+        "dom_456",
+        "--idempotency-key",
+        "alias-sales",
+      ],
+      { stdout: stdout.out, env, fetch },
+    );
+    await runCli(["mailboxes", "alias-remove", "mbx_123", "als_1"], {
+      stdout: stdout.out,
+      env,
+      fetch,
+    });
+
+    expect(requests.map((request) => `${request.init?.method} ${request.url.pathname}`)).toEqual([
+      "GET /v1/mailboxes/mbx_123/aliases",
+      "POST /v1/mailboxes/mbx_123/aliases",
+      "DELETE /v1/mailboxes/mbx_123/aliases/als_1",
+    ]);
+    expect(await readJsonBody(requests[1]?.init)).toEqual({
+      address: "sales",
+      domain_id: "dom_456",
+    });
+    expect(new Headers(requests[1]?.init?.headers).get("idempotency-key")).toBe("alias-sales");
   });
 
   test("lists mailbox rules", async () => {
@@ -2746,6 +3213,59 @@ describe("shipmail CLI", () => {
     });
   });
 
+  const heldMessage = {
+    object: "held_message",
+    status: "held_for_review",
+    draft_id: "drf_1",
+    mailbox_id: "mbx_1",
+    external_recipients: ["a@client.com", "b@client.com"],
+    client_reference: null,
+    batch_id: null,
+  } as const;
+  const apiEnv = { SHIPMAIL_API_KEY: "sm_test", SHIPMAIL_BASE_URL: "https://api.shipmail.to/v1" };
+
+  test("says a held send was saved as a draft, not sent", async () => {
+    const stdout = createOutput();
+    const code = await runCli(
+      [
+        "messages",
+        "send",
+        "--mailbox-id",
+        "mbx_1",
+        "--to",
+        "a@client.com",
+        "--subject",
+        "Hi",
+        "--text",
+        "Hello",
+      ],
+      {
+        stdout: stdout.out,
+        env: apiEnv,
+        fetch: stubFetch(async () => jsonResponse(heldMessage, { status: 202 })),
+      },
+    );
+    expect(code).toBe(0);
+    expect(stdout.text()).toBe(
+      "Held for review: saved as draft drf_1. Outside recipients: a@client.com, b@client.com\n",
+    );
+  });
+
+  test("says a held reply was saved as a draft, and --json keeps the body", async () => {
+    const reply = ["messages", "reply", "msg_123", "--to", "a@client.com", "--text", "Thanks"];
+    const fetch = stubFetch(async () => jsonResponse(heldMessage, { status: 202 }));
+
+    const text = createOutput();
+    expect(await runCli(reply, { stdout: text.out, env: apiEnv, fetch })).toBe(0);
+    expect(text.text()).toBe(
+      "Held for review: saved as draft drf_1. Outside recipients: a@client.com, b@client.com\n",
+    );
+
+    const json = createOutput();
+    expect(await runCli([...reply, "--json"], { stdout: json.out, env: apiEnv, fetch })).toBe(0);
+    expect(JSON.parse(json.text())).toEqual(heldMessage);
+  });
+
   test("answers a calendar invitation", async () => {
     const stdout = createOutput();
     let captured: CapturedRequest | undefined;
@@ -2935,6 +3455,7 @@ describe("shipmail CLI", () => {
           "Thanks for the note.",
           "--reply-mode",
           "reply_all",
+          "--quote-history",
         ],
         { env, fetch },
       ),
@@ -2947,6 +3468,7 @@ describe("shipmail CLI", () => {
           "mbx_123",
           "thr_123",
           "drf_123",
+          "--archive",
           "--expected-content-sha256",
           "a".repeat(64),
         ],
@@ -2975,8 +3497,10 @@ describe("shipmail CLI", () => {
       expected_version: 7,
       text: "Thanks for the note.",
       reply_mode: "reply_all",
+      quote_history: true,
     });
     expect(await readJsonBody(requests[2]?.init)).toEqual({
+      archive: true,
       expected_content_sha256: "a".repeat(64),
     });
     expect(requests.map((request) => request.url.pathname)).toEqual([
@@ -3018,6 +3542,12 @@ describe("shipmail CLI", () => {
       await runCli(["inbox", "delete-draft", ...draftArgs], { stdout: stdout.out, env, fetch }),
     ).toBe(0);
     expect(await runCli(["inbox", "update-draft", ...draftArgs], { env, fetch })).toBe(1);
+    expect(
+      await runCli(["inbox", "update-draft", ...draftArgs, "--quote-history", "false"], {
+        env,
+        fetch,
+      }),
+    ).toBe(0);
 
     expect(
       requests.map((request) => `${request.init?.method ?? "GET"} ${request.url.pathname}`),
@@ -3026,8 +3556,10 @@ describe("shipmail CLI", () => {
       "GET /v1/mailboxes/mbx_123/inbox/threads/thr_123/drafts/drf_123",
       "PATCH /v1/mailboxes/mbx_123/inbox/threads/thr_123/drafts/drf_123",
       "DELETE /v1/mailboxes/mbx_123/inbox/threads/thr_123/drafts/drf_123",
+      "PATCH /v1/mailboxes/mbx_123/inbox/threads/thr_123/drafts/drf_123",
     ]);
     expect(await readJsonBody(requests[2]?.init)).toEqual({ html: "<p>Thanks.</p>" });
+    expect(await readJsonBody(requests[4]?.init)).toEqual({ quote_history: false });
     expect(JSON.parse(stdout.text())).toEqual({ ok: true, id: "drf_123" });
   });
 
@@ -3077,15 +3609,26 @@ describe("shipmail CLI", () => {
     expect(JSON.parse(stdout.text()).object).toBe("inbox_draft");
   });
 
+  test("help scopes the rebuild flag to index-backed message filters", async () => {
+    const stdout = createOutput();
+    expect(await runCli(["--help"], { stdout: stdout.out, env: {} })).toBe(0);
+    expect(stdout.text()).toContain(
+      "During an index rebuild, inbox list can report search_index_incomplete",
+    );
+    expect(stdout.text()).not.toContain("list and threads JSON includes search_index_incomplete");
+  });
+
   test("passes the inbox listing filters", async () => {
     const urls: URL[] = [];
     const fetch = stubFetch(async (input) => {
       const url = new URL(String(input));
       urls.push(url);
-      return jsonResponse({ object: "inbox_messages", data: [], pagination: {} });
+      const object = url.pathname.endsWith("/threads") ? "inbox_threads" : "inbox_messages";
+      return jsonResponse({ object, data: [], search_index_incomplete: true, pagination: {} });
     });
+    const output = createOutput();
     const options = {
-      stdout: createOutput().out,
+      stdout: output.out,
       env: { SHIPMAIL_API_KEY: "sm_test", SHIPMAIL_BASE_URL: "https://api.shipmail.to/v1" },
       fetch,
     };
@@ -3097,7 +3640,11 @@ describe("shipmail CLI", () => {
     expect(await runCli(["inbox", "list", "mbx_123", "--has-attachment", "false"], options)).toBe(
       0,
     );
+    expect(await runCli(["inbox", "list", "mbx_123", "--unread"], options)).toBe(0);
+    expect(await runCli(["inbox", "list", "mbx_123", "--unread", "false"], options)).toBe(0);
+    expect(await runCli(["inbox", "threads", "mbx_123", "--unread"], options)).toBe(0);
 
+    expect(output.text()).toContain('"search_index_incomplete": true');
     expect(Object.fromEntries(urls[0]?.searchParams ?? [])).toEqual({
       from: "jane@example.com",
       to: "billing",
@@ -3105,6 +3652,10 @@ describe("shipmail CLI", () => {
       has_attachment: "true",
     });
     expect(Object.fromEntries(urls[1]?.searchParams ?? [])).toEqual({ has_attachment: "false" });
+    expect(Object.fromEntries(urls[2]?.searchParams ?? [])).toEqual({ unread: "true" });
+    expect(Object.fromEntries(urls[3]?.searchParams ?? [])).toEqual({ unread: "false" });
+    expect(urls[4]?.pathname).toBe("/v1/mailboxes/mbx_123/inbox/threads");
+    expect(Object.fromEntries(urls[4]?.searchParams ?? [])).toEqual({ unread: "true" });
   });
 
   test("updates mailbox hold and releases an exact security snapshot", async () => {
@@ -3276,6 +3827,27 @@ describe("shipmail CLI", () => {
     expect(code).toBe(1);
   });
 
+  test.each([
+    { label: "an empty --to", to: ["--to", ""] },
+    { label: "a bare --to", to: ["--to"] },
+    { label: "no --to", to: [] },
+  ])("refuses a reply with $label", async ({ to }) => {
+    const stderr = createOutput();
+    let requested = false;
+    const code = await runCli(["messages", "reply", "msg_123", ...to, "--text", "Thanks"], {
+      stderr: stderr.out,
+      env: { SHIPMAIL_API_KEY: "sm_test" },
+      fetch: stubFetch(async () => {
+        requested = true;
+        return jsonResponse({});
+      }),
+    });
+
+    expect(code).toBe(1);
+    expect(stderr.text()).toContain("Provide at least one --to recipient.");
+    expect(requested).toBe(false);
+  });
+
   test("rejects an inbox compose-draft without a body", async () => {
     const stderr = createOutput();
 
@@ -3286,6 +3858,217 @@ describe("shipmail CLI", () => {
 
     expect(code).toBe(1);
     expect(stderr.text()).toContain("Provide --text or --html.");
+  });
+
+  describe("--attach", () => {
+    const env = { SHIPMAIL_API_KEY: "sm_test", SHIPMAIL_BASE_URL: "https://api.shipmail.to/v1" };
+    const sendArgs = ["messages", "send", "--to", "ada@example.com", "--subject", "Hi"];
+
+    function withFiles(run: (dir: string) => Promise<void>): () => Promise<void> {
+      return async () => {
+        const dir = mkdtempSync(join(tmpdir(), "shipmail-attach-"));
+        try {
+          await run(dir);
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      };
+    }
+
+    function recordingFetch(requests: CapturedRequest[]): typeof fetch {
+      let staged = 0;
+      return stubFetch(async (input, init) => {
+        const url = new URL(String(input));
+        requests.push({ url, init });
+        if (url.pathname.endsWith("/staged-attachments")) {
+          staged += 1;
+          return jsonResponse(
+            { object: "staged_attachment", id: `sat_${staged}` },
+            { status: 201 },
+          );
+        }
+        if (url.pathname.startsWith("/v1/scheduled-messages/") && init?.method !== "PATCH") {
+          return jsonResponse({ object: "scheduled_message", id: "msg_1", mailbox_id: "mbx_9" });
+        }
+        return jsonResponse({ object: "message", id: "msg_1" });
+      });
+    }
+
+    test(
+      "sends small files inline with the name and type from the path",
+      withFiles(async (dir) => {
+        const pdf = join(dir, "invoice, march.pdf");
+        const other = join(dir, "notes");
+        writeFileSync(pdf, "pdf");
+        writeFileSync(other, "x");
+        const requests: CapturedRequest[] = [];
+        const code = await runCli(
+          [
+            ...sendArgs,
+            "--from",
+            "hello@example.com",
+            "--text",
+            "Hi",
+            "--attach",
+            pdf,
+            "--attach",
+            other,
+          ],
+          { stdout: createOutput().out, env, fetch: recordingFetch(requests) },
+        );
+        expect(code).toBe(0);
+        expect(requests.map((request) => request.url.pathname)).toEqual(["/v1/messages"]);
+        expect(await readJsonBody(requests[0]?.init)).toMatchObject({
+          attachments: [
+            { filename: "invoice, march.pdf", content: "cGRm", content_type: "application/pdf" },
+            { filename: "notes", content: "eA==", content_type: "application/octet-stream" },
+          ],
+        });
+      }),
+    );
+
+    test(
+      "stages files over the inline limit through the sending mailbox",
+      withFiles(async (dir) => {
+        const big = join(dir, "video.mp4");
+        writeFileSync(big, new Uint8Array(7 * 1024 * 1024 + 1));
+        const requests: CapturedRequest[] = [];
+        const code = await runCli(
+          [...sendArgs, "--mailbox-id", "mbx_1", "--text", "Hi", "--attach", big],
+          { stdout: createOutput().out, env, fetch: recordingFetch(requests) },
+        );
+        expect(code).toBe(0);
+        expect(requests.map((request) => request.url.pathname)).toEqual([
+          "/v1/mailboxes/mbx_1/staged-attachments",
+          "/v1/messages",
+        ]);
+        expect(requests[0]?.url.searchParams.get("filename")).toBe("video.mp4");
+        expect(headersFrom(requests[0]?.init).get("content-type")).toBe("video/mp4");
+        const body = await readJsonBody(requests[1]?.init);
+        expect(body).toMatchObject({ staged_attachment_ids: ["sat_1"] });
+        expect(body).not.toHaveProperty("attachments");
+      }),
+    );
+
+    test(
+      "refuses to stage for a --from send without a mailbox",
+      withFiles(async (dir) => {
+        const big = join(dir, "video.mp4");
+        writeFileSync(big, new Uint8Array(7 * 1024 * 1024 + 1));
+        const requests: CapturedRequest[] = [];
+        const stderr = createOutput();
+        const code = await runCli(
+          [...sendArgs, "--from", "app@example.com", "--text", "Hi", "--attach", big],
+          { stderr: stderr.out, env, fetch: recordingFetch(requests) },
+        );
+        expect(code).toBe(1);
+        expect(requests).toEqual([]);
+        expect(stderr.text()).toContain("A transactional sender takes inline files only");
+      }),
+    );
+
+    test(
+      "stages files for drafts and scheduled updates",
+      withFiles(async (dir) => {
+        const file = join(dir, "photo.PNG");
+        writeFileSync(file, "png");
+        const requests: CapturedRequest[] = [];
+        const fetch = recordingFetch(requests);
+        const out = createOutput().out;
+        expect(
+          await runCli(
+            [
+              "inbox",
+              "compose-draft",
+              "mbx_1",
+              "--to",
+              "ada@example.com",
+              "--text",
+              "Hi",
+              "--attach",
+              file,
+            ],
+            { stdout: out, env, fetch },
+          ),
+        ).toBe(0);
+        expect(
+          await runCli(
+            [
+              "inbox",
+              "update-draft",
+              "mbx_1",
+              "thr_1",
+              "drf_1",
+              "--keep-attachment",
+              "blob_1",
+              "--attach",
+              file,
+            ],
+            { stdout: out, env, fetch },
+          ),
+        ).toBe(0);
+        expect(
+          await runCli(
+            [
+              "scheduled-messages",
+              "update",
+              "msg_1",
+              "--to",
+              "ada@example.com",
+              "--subject",
+              "Hi",
+              "--text",
+              "Hi",
+              "--scheduled-at",
+              "2026-12-01T08:00:00.000Z",
+              "--attach",
+              file,
+            ],
+            { stdout: out, env, fetch },
+          ),
+        ).toBe(0);
+        expect(
+          requests.map((request) => `${request.init?.method ?? "GET"} ${request.url.pathname}`),
+        ).toEqual([
+          "POST /v1/mailboxes/mbx_1/staged-attachments",
+          "POST /v1/mailboxes/mbx_1/inbox/drafts",
+          "POST /v1/mailboxes/mbx_1/staged-attachments",
+          "PATCH /v1/mailboxes/mbx_1/inbox/threads/thr_1/drafts/drf_1",
+          "GET /v1/scheduled-messages/msg_1",
+          "POST /v1/mailboxes/mbx_9/staged-attachments",
+          "PATCH /v1/scheduled-messages/msg_1",
+        ]);
+        expect(headersFrom(requests[0]?.init).get("content-type")).toBe("image/png");
+        expect(await readJsonBody(requests[1]?.init)).toMatchObject({
+          staged_attachment_ids: ["sat_1"],
+        });
+        expect(await readJsonBody(requests[3]?.init)).toEqual({
+          attachments: [{ id: "blob_1" }, { staged_attachment_id: "sat_2" }],
+        });
+        expect(await readJsonBody(requests[6]?.init)).toMatchObject({
+          staged_attachment_ids: ["sat_3"],
+        });
+      }),
+    );
+
+    test("refuses --attach with --clear-attachments before uploading", async () => {
+      const requests: CapturedRequest[] = [];
+      const code = await runCli(
+        [
+          "inbox",
+          "update-draft",
+          "mbx_1",
+          "thr_1",
+          "drf_1",
+          "--clear-attachments",
+          "--attach",
+          "/dev/null",
+        ],
+        { stderr: createOutput().out, env, fetch: recordingFetch(requests) },
+      );
+      expect(code).toBe(1);
+      expect(requests).toEqual([]);
+    });
   });
 
   test("injects a fake inbound sandbox message", async () => {
@@ -4077,12 +4860,42 @@ describe("shipmail CLI", () => {
         "90",
         "--view-in-browser-default",
         "false",
+        "--track-engagement-default",
+        "true",
+        "--cleanup-send-last-chance",
+        "false",
       ]),
     ).toBe(0);
+    expect(
+      await run([
+        "audiences",
+        "update",
+        "aud_1",
+        "--publish-target-default",
+        "website",
+        "--add-utm-tags-default",
+        "true",
+        "--feed-entry-url-default",
+        "https://example.com/blog",
+      ]),
+    ).toBe(0);
+    expect(await run(["audiences", "update", "aud_1", "--feed-entry-url-default", "null"])).toBe(0);
     expect(await Promise.all(requests.map((request) => readJsonBody(request.init)))).toEqual([
       { subject_b: "Another subject", subject_test_percent: 15 },
       { subject_b: null },
-      { view_in_browser_default: false, cleanup_enabled: true, cleanup_inactive_days: 90 },
+      {
+        view_in_browser_default: false,
+        track_engagement_default: true,
+        cleanup_enabled: true,
+        cleanup_inactive_days: 90,
+        cleanup_send_last_chance: false,
+      },
+      {
+        publish_target_default: "website",
+        add_utm_tags_default: true,
+        feed_entry_url_default: "https://example.com/blog",
+      },
+      { feed_entry_url_default: null },
     ]);
   });
 
@@ -4267,6 +5080,41 @@ describe("shipmail CLI", () => {
     expect(JSON.parse(stdout.text()).id).toBe("evt_1");
   });
 
+  test("lists calendar events with --search as q", async () => {
+    let captured: URL | undefined;
+
+    const code = await runCli(
+      [
+        "calendar",
+        "events",
+        "list",
+        "--mailbox",
+        "hello@example.com",
+        "--from",
+        "2026-08-01T00:00:00Z",
+        "--to",
+        "2026-08-08T00:00:00Z",
+        "--calendar-id",
+        "cal_1",
+        "--search",
+        "board review",
+      ],
+      {
+        stdout: createOutput().out,
+        env: { SHIPMAIL_API_KEY: "sm_live_test" },
+        fetch: stubFetch(async (input) => {
+          captured = new URL(String(input));
+          return jsonResponse({ data: [], pagination: { next_cursor: null, has_more: false } });
+        }),
+      },
+    );
+
+    expect(code).toBe(0);
+    expect(captured?.pathname).toBe("/api/v1/calendar/events");
+    expect(captured?.searchParams.get("calendar_id")).toBe("cal_1");
+    expect(captured?.searchParams.get("q")).toBe("board review");
+  });
+
   test("gets, updates, and deletes calendar events with mailbox query", async () => {
     const requests: CapturedRequest[] = [];
     const fetch = stubFetch(async (input, init) => {
@@ -4442,6 +5290,12 @@ describe("shipmail CLI", () => {
         "true",
         "--conferencing-provider",
         "google_meet",
+        "--notify-host",
+        "false",
+        "--require-email-verification",
+        "true",
+        "--questions",
+        '[{"label":"Company","type":"text","required":true}]',
       ],
       {
         stdout: stdout.out,
@@ -4467,8 +5321,179 @@ describe("shipmail CLI", () => {
       timezone: "America/New_York",
       lock_timezone: true,
       conferencing_provider: "google_meet",
+      notify_host: false,
+      require_email_verification: true,
+      questions: [{ label: "Company", type: "text", required: true }],
     });
     expect(JSON.parse(stdout.text()).id).toBe("bkp_1");
+  });
+
+  test("creates a booking page from weekly hours with lengths, limits and emails", async () => {
+    let captured: CapturedRequest | undefined;
+    const weeklyHours = [
+      { day: 1, start_minutes: 540, end_minutes: 720 },
+      { day: 1, start_minutes: 780, end_minutes: 1020 },
+    ];
+    const overrides = [{ start_date: "2026-12-24", end_date: "2026-12-26", intervals: [] }];
+
+    const code = await runCli(
+      [
+        "booking-pages",
+        "create",
+        "--name",
+        "Consult",
+        "--mailbox",
+        "hello@example.com",
+        "--slug",
+        "consult",
+        "--duration-minutes",
+        "30",
+        "--duration-options",
+        "15,30,60",
+        "--timezone",
+        "Europe/Lisbon",
+        "--weekly-hours",
+        JSON.stringify(weeklyHours),
+        "--date-overrides",
+        JSON.stringify(overrides),
+        "--max-bookings-per-day",
+        "4",
+        "--max-bookings-per-week",
+        "12",
+        "--reminder-minutes-before",
+        "1440",
+        "--follow-up-minutes-after",
+        "60",
+        "--follow-up-message",
+        "Thanks for your time.",
+      ],
+      {
+        stdout: createOutput().out,
+        env: { SHIPMAIL_API_KEY: "sm_live_test" },
+        fetch: stubFetch(async (input, init) => {
+          captured = { url: new URL(String(input)), init };
+          return jsonResponse({ object: "booking_page", id: "bkp_1" }, { status: 201 });
+        }),
+      },
+    );
+
+    expect(code).toBe(0);
+    expect(await readJsonBody(captured?.init)).toEqual({
+      name: "Consult",
+      mailbox: "hello@example.com",
+      slug: "consult",
+      duration_minutes: 30,
+      timezone: "Europe/Lisbon",
+      duration_options: [15, 30, 60],
+      weekly_hours: weeklyHours,
+      date_overrides: overrides,
+      max_bookings_per_day: 4,
+      max_bookings_per_week: 12,
+      reminder_minutes_before: 1440,
+      follow_up_minutes_after: 60,
+      follow_up_message: "Thanks for your time.",
+    });
+  });
+
+  test("turns booking page limits and emails off with none", async () => {
+    let captured: CapturedRequest | undefined;
+    const code = await runCli(
+      [
+        "booking-pages",
+        "update",
+        "bkp_1",
+        "--duration-options",
+        "none",
+        "--max-bookings-per-day",
+        "none",
+        "--max-bookings-per-week",
+        "none",
+        "--reminder-minutes-before",
+        "none",
+        "--follow-up-minutes-after",
+        "none",
+        "--follow-up-message",
+        "none",
+      ],
+      {
+        stdout: createOutput().out,
+        env: { SHIPMAIL_API_KEY: "sm_live_test" },
+        fetch: stubFetch(async (input, init) => {
+          captured = { url: new URL(String(input)), init };
+          return jsonResponse({ object: "booking_page", id: "bkp_1" });
+        }),
+      },
+    );
+
+    expect(code).toBe(0);
+    expect(await readJsonBody(captured?.init)).toEqual({
+      duration_options: [],
+      max_bookings_per_day: null,
+      max_bookings_per_week: null,
+      reminder_minutes_before: null,
+      follow_up_minutes_after: null,
+      follow_up_message: null,
+    });
+  });
+
+  test("refuses a reminder time the API does not offer", async () => {
+    const stderr = createOutput();
+    let called = false;
+    const code = await runCli(
+      ["booking-pages", "update", "bkp_1", "--reminder-minutes-before", "30"],
+      {
+        stdout: createOutput().out,
+        stderr: stderr.out,
+        env: { SHIPMAIL_API_KEY: "sm_live_test" },
+        fetch: stubFetch(async () => {
+          called = true;
+          return jsonResponse({});
+        }),
+      },
+    );
+
+    expect(code).toBe(1);
+    expect(called).toBe(false);
+    expect(stderr.text()).toContain(
+      "--reminder-minutes-before must be one of: 15, 60, 120, 1440, 2880",
+    );
+  });
+
+  test("refuses weekly hours that are not intervals", async () => {
+    const stderr = createOutput();
+    const code = await runCli(
+      ["booking-pages", "update", "bkp_1", "--weekly-hours", '[{"day":1,"start":"09:00"}]'],
+      {
+        stdout: createOutput().out,
+        stderr: stderr.out,
+        env: { SHIPMAIL_API_KEY: "sm_live_test" },
+        fetch: stubFetch(async () => jsonResponse({})),
+      },
+    );
+
+    expect(code).toBe(1);
+    expect(stderr.text()).toContain("--weekly-hours must be a JSON array");
+  });
+
+  test("refuses booking page questions with an unknown type", async () => {
+    const stderr = createOutput();
+    let called = false;
+    const code = await runCli(
+      ["booking-pages", "update", "bkp_1", "--questions", '[{"label":"Age","type":"number"}]'],
+      {
+        stdout: createOutput().out,
+        stderr: stderr.out,
+        env: { SHIPMAIL_API_KEY: "sm_live_test" },
+        fetch: stubFetch(async () => {
+          called = true;
+          return jsonResponse({});
+        }),
+      },
+    );
+
+    expect(code).toBe(1);
+    expect(called).toBe(false);
+    expect(stderr.text()).toContain("--questions must be a JSON array");
   });
 
   test("reads a booking page's slots", async () => {
@@ -4476,7 +5501,7 @@ describe("shipmail CLI", () => {
     let captured: CapturedRequest | undefined;
 
     const code = await runCli(
-      ["booking-pages", "slots", "bkp_1", "--from", "2026-11-09T00:00:00Z"],
+      ["booking-pages", "slots", "bkp_1", "--from", "2026-11-09T00:00:00Z", "--duration", "60"],
       {
         stdout: stdout.out,
         env: { SHIPMAIL_API_KEY: "sm_live_test" },
@@ -4495,6 +5520,7 @@ describe("shipmail CLI", () => {
     expect(captured?.url.pathname).toBe("/api/v1/booking-pages/bkp_1/slots");
     expect(captured?.url.searchParams.get("from")).toBe("2026-11-09T00:00:00Z");
     expect(captured?.url.searchParams.has("to")).toBe(false);
+    expect(captured?.url.searchParams.get("duration")).toBe("60");
     expect(JSON.parse(stdout.text()).object).toBe("booking_page_slots");
   });
 
@@ -4522,7 +5548,21 @@ describe("shipmail CLI", () => {
       fetch,
     });
     const updateCode = await runCli(
-      ["booking-pages", "update", "bkp_1", "--active", "false", "--conferencing-provider", "none"],
+      [
+        "booking-pages",
+        "update",
+        "bkp_1",
+        "--active",
+        "false",
+        "--conferencing-provider",
+        "none",
+        "--notify-host",
+        "true",
+        "--require-email-verification",
+        "false",
+        "--questions",
+        "[]",
+      ],
       {
         stdout: createOutput().out,
         env: { SHIPMAIL_API_KEY: "sm_live_test" },
@@ -4542,6 +5582,9 @@ describe("shipmail CLI", () => {
     expect(await readJsonBody(requests[2]?.init)).toEqual({
       conferencing_provider: null,
       active: false,
+      notify_host: true,
+      require_email_verification: false,
+      questions: [],
     });
   });
 
@@ -5158,5 +6201,368 @@ describe("shipmail CLI", () => {
 
     expect(code).toBe(1);
     expect(stderr.text()).toContain("Provide at least one event id.");
+  });
+
+  describe("outreach batches", () => {
+    const env = { SHIPMAIL_API_KEY: "sm_test", SHIPMAIL_BASE_URL: "https://api.shipmail.to/v1" };
+
+    function writeBatchFile(body: unknown): { readonly path: string; readonly dir: string } {
+      const dir = mkdtempSync(join(tmpdir(), "shipmail-batch-"));
+      const path = join(dir, "batch.json");
+      writeFileSync(path, JSON.stringify(body));
+      return { path, dir };
+    }
+
+    test("sends a batch from a file and prints one line per item", async () => {
+      const message = {
+        mailbox_id: "mbx_1",
+        to: ["a@client.com"],
+        subject: "Hi",
+        text: "Hello",
+        client_reference: "lead-1",
+        track_reply: true,
+      };
+      const file = writeBatchFile([message, message, message]);
+      let captured: CapturedRequest | undefined;
+      const stdout = createOutput();
+      try {
+        const code = await runCli(
+          ["messages", "send-batch", "--messages", `@${file.path}`, "--idempotency-key", "batch-1"],
+          {
+            stdout: stdout.out,
+            env,
+            fetch: stubFetch(async (input, init) => {
+              captured = { url: new URL(String(input)), init };
+              return jsonResponse({
+                object: "message_batch",
+                batch_id: "msgb_abc",
+                data: [
+                  { object: "message", id: "msg_1", status: "sent", batch_id: "msgb_abc" },
+                  {
+                    object: "held_message",
+                    status: "held_for_review",
+                    draft_id: "drf_1",
+                    mailbox_id: "mbx_1",
+                    external_recipients: ["a@client.com"],
+                    client_reference: "lead-1",
+                    batch_id: "msgb_abc",
+                  },
+                  {
+                    object: "error",
+                    index: 2,
+                    status: 409,
+                    error: { type: "conflict", message: "Already held in another mailbox." },
+                  },
+                ],
+              });
+            }),
+          },
+        );
+        expect(code).toBe(0);
+      } finally {
+        rmSync(file.dir, { recursive: true, force: true });
+      }
+      expect(captured?.url.pathname).toBe("/v1/messages/batch");
+      expect(captured?.init?.method).toBe("POST");
+      expect(headersFrom(captured?.init).get("Idempotency-Key")).toBe("batch-1");
+      expect(await readJsonBody(captured?.init)).toEqual({
+        messages: [message, message, message],
+      });
+      expect(stdout.text()).toBe(
+        [
+          "Batch msgb_abc: 3 items",
+          "0 sent msg_1",
+          "1 held for review, not sent: draft drf_1. Outside recipients: a@client.com",
+          "2 refused 409 conflict: Already held in another mailbox.",
+          "",
+        ].join("\n"),
+      );
+    });
+
+    test("refuses a batch that is not a non-empty array", async () => {
+      const file = writeBatchFile([]);
+      const stderr = createOutput();
+      try {
+        const code = await runCli(["messages", "send-batch", "--messages", `@${file.path}`], {
+          stderr: stderr.out,
+          env,
+          fetch: stubFetch(async () => {
+            throw new Error("no request expected");
+          }),
+        });
+        expect(code).toBe(1);
+      } finally {
+        rmSync(file.dir, { recursive: true, force: true });
+      }
+      expect(stderr.text()).toContain("--messages must be a JSON array of 1 to 50");
+    });
+
+    test("lists the messages of a batch", async () => {
+      let url: URL | undefined;
+      const code = await runCli(["messages", "list", "--batch-id", "msgb_abc"], {
+        stdout: createOutput().out,
+        env,
+        fetch: stubFetch(async (input) => {
+          url = new URL(String(input));
+          return jsonResponse({ data: [], pagination: { next_cursor: null, has_more: false } });
+        }),
+      });
+      expect(code).toBe(0);
+      expect(url?.searchParams.has("mailbox_id")).toBe(false);
+      expect(url?.searchParams.get("batch_id")).toBe("msgb_abc");
+    });
+
+    test("lists who has not replied to a batch without a mailbox id", async () => {
+      let url: URL | undefined;
+      const code = await runCli(
+        [
+          "threads",
+          "list",
+          "--batch-id",
+          "msgb_abc",
+          "--attention-state",
+          "waiting_on_them,follow_up_due",
+          "--before",
+          "2026-11-05T00:00:00Z",
+        ],
+        {
+          stdout: createOutput().out,
+          env,
+          fetch: stubFetch(async (input) => {
+            url = new URL(String(input));
+            return jsonResponse({ data: [], pagination: { next_cursor: null, has_more: false } });
+          }),
+        },
+      );
+      expect(code).toBe(0);
+      expect(url?.pathname).toBe("/v1/threads");
+      expect(url?.searchParams.has("mailbox_id")).toBe(false);
+      expect(url?.searchParams.get("batch_id")).toBe("msgb_abc");
+      expect(url?.searchParams.get("attention_state")).toBe("waiting_on_them,follow_up_due");
+      expect(url?.searchParams.get("before")).toBe("2026-11-05T00:00:00Z");
+    });
+
+    test("threads list needs a mailbox or a batch and known states", async () => {
+      const missing = createOutput();
+      expect(await runCli(["threads", "list"], { stderr: missing.out, env })).toBe(1);
+      expect(missing.text()).toContain("Provide --mailbox-id or --batch-id.");
+
+      const invalid = createOutput();
+      expect(
+        await runCli(["threads", "list", "--mailbox-id", "mbx_1", "--attention-state", "late"], {
+          stderr: invalid.out,
+          env,
+        }),
+      ).toBe(1);
+      expect(invalid.text()).toContain("--attention-state must be one of: needs_reply");
+    });
+  });
+});
+
+describe("skills install", () => {
+  const skill = "---\nname: shipmail\ndescription: Email for agents.\n---\n\n# Shipmail\n";
+
+  test("writes the skill for Claude Code, Codex and Cursor in the project, then reports it up to date", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "shipmail-skills-"));
+    try {
+      const requested: string[] = [];
+      const fetch = stubFetch((input) => {
+        requested.push(String(input));
+        return new Response(skill);
+      });
+      const first = createOutput();
+      expect(
+        await runCli(["skills", "install"], { stdout: first.out, env: {}, fetch, cwd: dir }),
+      ).toBe(0);
+      expect(requested).toEqual(["https://shipmail.to/skill.md"]);
+      for (const path of [".claude/skills/shipmail/SKILL.md", ".agents/skills/shipmail/SKILL.md"]) {
+        expect(await Bun.file(join(dir, path)).text()).toBe(skill);
+        expect(first.text()).toContain(`Installed: ${join(dir, path)}`);
+      }
+
+      const second = createOutput();
+      expect(
+        await runCli(["skills", "install"], { stdout: second.out, env: {}, fetch, cwd: dir }),
+      ).toBe(0);
+      expect(second.text()).toContain(
+        `Up to date: ${join(dir, ".claude/skills/shipmail/SKILL.md")}`,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("--global writes to the home folder", async () => {
+    const home = mkdtempSync(join(tmpdir(), "shipmail-skills-home-"));
+    try {
+      const out = createOutput();
+      const fetch = stubFetch(() => new Response(skill));
+      expect(
+        await runCli(["skills", "install", "--global"], {
+          stdout: out.out,
+          env: {},
+          fetch,
+          homeDir: home,
+          cwd: "/nonexistent",
+        }),
+      ).toBe(0);
+      expect(await Bun.file(join(home, ".agents/skills/shipmail/SKILL.md")).text()).toBe(skill);
+      expect(out.text()).toContain("on this computer");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("refuses a download that is not the Shipmail skill and writes nothing", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "shipmail-skills-"));
+    try {
+      const err = createOutput();
+      const fetch = stubFetch(() => new Response("<html>login</html>"));
+      expect(
+        await runCli(["skills", "install"], { stderr: err.out, env: {}, fetch, cwd: dir }),
+      ).not.toBe(0);
+      expect(err.text()).toContain("did not return the Shipmail skill");
+      expect(await Bun.file(join(dir, ".claude/skills/shipmail/SKILL.md")).exists()).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("newsletter flows", () => {
+  const graph = {
+    trigger: { kind: "api" },
+    first: "stp_000000000001",
+    steps: {
+      stp_000000000001: { kind: "email", newsletterId: "nws_1", next: "stp_000000000002" },
+      stp_000000000002: {
+        kind: "condition",
+        condition: { kind: "clicked", stepId: null },
+        yes: "stp_000000000003",
+        no: null,
+        then: "stp_000000000004",
+      },
+      stp_000000000003: { kind: "exit" },
+      stp_000000000004: { kind: "wait", minutes: 60, from: "last_email", next: null },
+    },
+  };
+  const emails = { nws_1: "2026-11-25T10:00:00.000Z" };
+  const startResults = {
+    data: [
+      { subscriber_id: "audmem_1", status: "started" },
+      { subscriber_id: "audmem_2", status: "refused_by_key" },
+    ],
+  };
+
+  const cases = [
+    {
+      args: ["save-draft", "nwsflow_1", "--revision", "1", "--graph", JSON.stringify(graph)],
+      method: "PUT",
+      path: "/nwsflow_1/draft",
+      body: { revision: 1, graph },
+      result: { revision: 2 },
+    },
+    {
+      args: [
+        "publish",
+        "nwsflow_1",
+        "--revision",
+        "2",
+        "--email-updated-at",
+        JSON.stringify(emails),
+        "--move-runs",
+        "false",
+      ],
+      method: "POST",
+      path: "/nwsflow_1/publish",
+      body: { revision: 2, email_updated_at: emails, move_runs: false },
+      result: { moved_runs: 0 },
+    },
+    {
+      args: ["update-email", "nwsflow_1", "nws_1", "--markdown", "Hello", "--clear-preview-text"],
+      method: "PATCH",
+      path: "/nwsflow_1/emails/nws_1",
+      body: { content_markdown: "Hello", preview_text: null },
+      result: { newsletter_id: "nws_1" },
+    },
+    {
+      args: [
+        "start-runs",
+        "nwsflow_1",
+        "--subscriber-id",
+        "audmem_1",
+        "--subscriber-id",
+        "audmem_2",
+      ],
+      method: "POST",
+      path: "/nwsflow_1/runs",
+      body: { subscriber_ids: ["audmem_1", "audmem_2"] },
+      result: startResults,
+    },
+  ];
+
+  for (const { args, method, path, body, result } of cases) {
+    test(`routes ${args[0]} and prints its result`, async () => {
+      const stdout = createOutput();
+      const code = await runCli(["newsletter-flows", ...args], {
+        stdout: stdout.out,
+        env: { SHIPMAIL_API_KEY: "sm_live_test" },
+        fetch: stubFetch(async (input, init) => {
+          expect(new URL(String(input)).pathname).toBe(`/api/v1/newsletter-flows${path}`);
+          expect(init?.method).toBe(method);
+          expect(await readJsonBody(init)).toEqual(body);
+          return jsonResponse(result);
+        }),
+      });
+      expect(code).toBe(0);
+      expect(JSON.parse(stdout.text())).toEqual(result);
+    });
+  }
+
+  test("lists filtered runs and stops a run on an empty response", async () => {
+    const stdout = createOutput();
+    const environment = { SHIPMAIL_API_KEY: "sm_live_test" };
+    const list = await runCli(
+      [
+        "newsletter-flows",
+        "list-runs",
+        "nwsflow_1",
+        "--state",
+        "waiting",
+        "--subscriber-id",
+        "audmem_1",
+        "--limit",
+        "10",
+      ],
+      {
+        stdout: stdout.out,
+        env: environment,
+        fetch: stubFetch((input, init) => {
+          const url = new URL(String(input));
+          expect(init?.method).toBe("GET");
+          expect(url.pathname).toBe("/api/v1/newsletter-flows/nwsflow_1/runs");
+          expect(Object.fromEntries(url.searchParams)).toEqual({
+            state: "waiting",
+            subscriber_id: "audmem_1",
+            limit: "10",
+          });
+          return jsonResponse({ data: [] });
+        }),
+      },
+    );
+    expect(list).toBe(0);
+    const stop = await runCli(["newsletter-flows", "stop-run", "nwsflow_1", "nwsrun_1"], {
+      stdout: stdout.out,
+      env: environment,
+      fetch: stubFetch((input, init) => {
+        expect(init?.method).toBe("DELETE");
+        expect(new URL(String(input)).pathname).toBe(
+          "/api/v1/newsletter-flows/nwsflow_1/runs/nwsrun_1",
+        );
+        return new Response(null, { status: 204 });
+      }),
+    });
+    expect(stop).toBe(0);
+    expect(stdout.text()).toContain("nwsrun_1");
   });
 });

@@ -26,9 +26,14 @@ const mockAudience: Audience = {
   feed_enabled: false,
   feed_url: null,
   view_in_browser_default: true,
+  publish_target_default: "email_and_website",
+  add_utm_tags_default: false,
+  feed_entry_url_default: null,
+  track_engagement_default: false,
   cleanup_enabled: true,
   cleanup_ignored_issues: 6,
   cleanup_inactive_days: 180,
+  cleanup_send_last_chance: true,
   confirmation_email_copy: null,
   last_chance_email_copy: null,
   created_at: "2026-01-01T00:00:00Z",
@@ -119,6 +124,44 @@ describe("Audiences", () => {
 
     const audience = await client.audiences.update("aud_123", { view_in_browser_default: false });
     expect(audience.view_in_browser_default).toBe(false);
+  });
+
+  test("update sends the publishing defaults", async () => {
+    const defaults = {
+      publish_target_default: "website",
+      add_utm_tags_default: true,
+      feed_entry_url_default: "https://example.com/blog",
+    } as const;
+    const client = createClient((_input, init) => {
+      expect(JSON.parse(init?.body as string)).toEqual(defaults);
+      return Response.json({ ...mockAudience, ...defaults });
+    });
+
+    const audience = await client.audiences.update("aud_123", defaults);
+    expect(audience.publish_target_default).toBe("website");
+    expect(audience.add_utm_tags_default).toBe(true);
+    expect(audience.feed_entry_url_default).toBe("https://example.com/blog");
+  });
+
+  test("update sends track_engagement_default and cleanup_send_last_chance", async () => {
+    const client = createClient((_input, init) => {
+      expect(JSON.parse(init?.body as string)).toEqual({
+        track_engagement_default: true,
+        cleanup_send_last_chance: false,
+      });
+      return Response.json({
+        ...mockAudience,
+        track_engagement_default: true,
+        cleanup_send_last_chance: false,
+      });
+    });
+
+    const audience = await client.audiences.update("aud_123", {
+      track_engagement_default: true,
+      cleanup_send_last_chance: false,
+    });
+    expect(audience.track_engagement_default).toBe(true);
+    expect(audience.cleanup_send_last_chance).toBe(false);
   });
 
   test("update sends email wording and an explicit null that clears it", async () => {
@@ -260,6 +303,35 @@ describe("Audiences.subscribers", () => {
     expect(result.results).toHaveLength(1);
   });
 
+  test("addBatch forwards dry_run and returns invalid reasons", async () => {
+    const client = createClient(async (input, init) => {
+      expect(new URL(String(input)).pathname).toBe("/v1/audiences/aud_123/subscribers/batch");
+      expect(JSON.parse(String(init?.body))).toEqual({
+        subscribers: [{ email_address: "alex@gamil.com" }],
+        dry_run: true,
+      });
+      return Response.json({
+        dry_run: true,
+        results: [
+          {
+            email_address: "alex@gamil.com",
+            outcome: "skipped_invalid",
+            reason: "typo",
+            suggestion: "alex@gmail.com",
+          },
+        ],
+      });
+    });
+
+    const result = await client.audiences.subscribers.addBatch("aud_123", {
+      subscribers: [{ email_address: "alex@gamil.com" }],
+      dry_run: true,
+    });
+    expect(result.dry_run).toBe(true);
+    const row = result.results[0];
+    expect(row?.outcome === "skipped_invalid" ? row.suggestion : null).toBe("alex@gmail.com");
+  });
+
   test("list forwards status and email filters", async () => {
     const response: PaginatedResponse<Subscriber> = {
       data: [mockSubscriber],
@@ -298,6 +370,18 @@ describe("Audiences.subscribers", () => {
     });
 
     const subscriber = await client.audiences.subscribers.unsubscribe("aud_123", "audmem_1");
+    expect(subscriber.status).toBe("unsubscribed");
+  });
+
+  test("unsubscribe sends the scope when given", async () => {
+    const client = createClient((_input, init) => {
+      expect(JSON.parse(String(init?.body))).toEqual({ scope: "audience" });
+      return Response.json({ ...mockSubscriber, status: "unsubscribed" });
+    });
+
+    const subscriber = await client.audiences.subscribers.unsubscribe("aud_123", "audmem_1", {
+      scope: "audience",
+    });
     expect(subscriber.status).toBe("unsubscribed");
   });
 

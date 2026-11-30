@@ -46,6 +46,12 @@ export type ApiErrorBody = {
   readonly error: {
     readonly type: ErrorType;
     readonly message: string;
+    /**
+     * A stable code for this refusal, when the server gives one. For example
+     * `external_send_requires_review` on an `authorization_error` when the API key holds email to
+     * outside addresses for review.
+     */
+    readonly code?: string | undefined;
     readonly request_id?: string | undefined;
     readonly details?: readonly ErrorDetail[] | undefined;
     readonly retry_after?: number | undefined;
@@ -118,6 +124,8 @@ export const WEBHOOK_EVENT_TYPES = [
   "booking.created",
   "subscriber.added",
   "newsletter.sent",
+  "newsletter_flow.run_finished",
+  "newsletter_flow.run_stopped",
   "newsletter.recipient.bounced",
   "newsletter.recipient.complained",
   "newsletter.recipient.unsubscribed",

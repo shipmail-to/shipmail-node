@@ -5,6 +5,8 @@ import type {
   CreateSuppressionParams,
   ListSuppressionsParams,
   NewsletterOptOutLift,
+  RemoveSuppressionsBatchParams,
+  RemoveSuppressionsBatchResult,
   ResubscribeNewsletterOptOutParams,
   Suppression,
   SuppressionEntry,
@@ -56,6 +58,21 @@ export class Suppressions extends ApiResource {
     return this.client.request<SuppressionRemoval | undefined>({
       method: "DELETE",
       path: `/suppressions/${encodeURIComponent(email)}`,
+      methodOptions: options,
+    });
+  }
+
+  // Removes the address-health suppressions of up to 500 addresses, each as `remove` would, and
+  // returns one result per distinct address in input order. A newsletter opt-out is never removed:
+  // an address with only an opt-out is `skipped_consent_opt_out`.
+  removeBatch(
+    params: RemoveSuppressionsBatchParams,
+    options?: MethodOptions,
+  ): Promise<RemoveSuppressionsBatchResult> {
+    return this.client.request<RemoveSuppressionsBatchResult>({
+      method: "POST",
+      path: "/suppressions/batch-remove",
+      body: params,
       methodOptions: options,
     });
   }

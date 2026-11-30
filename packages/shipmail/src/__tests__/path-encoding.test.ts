@@ -258,6 +258,13 @@ describe("URL path encoding (defense-in-depth)", () => {
     expect(new URL(cap.url()).pathname).toBe("/v1/members/a%2Fb/mailboxes/..%2Fc");
   });
 
+  test("members.setManageOnly encodes id and preserves /manage-only suffix", async () => {
+    const cap = captureUrl();
+    const client = createClient(cap.handler);
+    await client.members.setManageOnly("a/b", { manage_only: true }).catch(() => undefined);
+    expect(new URL(cap.url()).pathname).toBe("/v1/members/a%2Fb/manage-only");
+  });
+
   test("messages.reply encodes id and preserves /reply suffix", async () => {
     const cap = captureUrl();
     const client = createClient(cap.handler);

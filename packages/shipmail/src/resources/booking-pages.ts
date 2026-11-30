@@ -53,7 +53,7 @@ export class BookingPages extends ApiResource {
     return this.client.request<BookingPageSlots>({
       method: "GET",
       path: `/booking-pages/${encodeURIComponent(id)}/slots`,
-      query: { from: params?.from, to: params?.to },
+      query: { from: params?.from, to: params?.to, duration: params?.duration },
       methodOptions: options,
     });
   }

@@ -116,6 +116,29 @@ describe("Calendar.events", () => {
     expect(result.data[0]?.id).toBe("evt_1");
   });
 
+  test("list and listAutoPaginating forward the q search text", async () => {
+    const queries: (string | null)[] = [];
+    const client = createClient((input) => {
+      queries.push(new URL(String(input)).searchParams.get("q"));
+      return Response.json({
+        data: [mockEvent],
+        pagination: { next_cursor: null, has_more: false },
+      });
+    });
+    const params = {
+      mailbox: ADDRESS,
+      from: "2026-08-01T00:00:00Z",
+      to: "2026-08-08T00:00:00Z",
+      q: "board",
+    };
+
+    await client.calendar.events.list(params);
+    for await (const event of client.calendar.events.listAutoPaginating(params)) {
+      expect(event.id).toBe("evt_1");
+    }
+    expect(queries).toEqual(["board", "board"]);
+  });
+
   test("get forwards the mailbox query param", async () => {
     const client = createClient((input, init) => {
       expect(init?.method).toBe("GET");

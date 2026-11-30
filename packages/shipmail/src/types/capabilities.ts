@@ -3,6 +3,11 @@ export type CapabilityResourceConstraints = {
   readonly domain_ids: readonly string[] | null;
   readonly audience_ids: readonly string[] | null;
   readonly resource_semantics: "legacy-intersection" | "union-v2";
+  /**
+   * True when the key holds email to outside addresses for review: a send or reply to an address
+   * outside the organization's own domains is saved as a draft instead of being sent.
+   */
+  readonly hold_external_sends: boolean;
 };
 
 export type CapabilityOrganization = {
@@ -15,10 +20,18 @@ export type CapabilityOrganization = {
   };
 };
 
+export type CapabilityAliases = {
+  /** Aliases the organization has now, on every mailbox. */
+  readonly used: number;
+  /** The most the plan allows, or null when unlimited. */
+  readonly limit: number | null;
+};
+
 export type CapabilitiesResponse = {
   readonly capability_version: string;
   readonly scopes: readonly string[];
   readonly constraints: CapabilityResourceConstraints;
   readonly allowed_mcp_tools: readonly string[];
+  readonly aliases: CapabilityAliases;
   readonly organization: CapabilityOrganization;
 };

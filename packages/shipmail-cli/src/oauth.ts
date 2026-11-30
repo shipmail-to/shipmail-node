@@ -90,8 +90,6 @@ function sameOrigin(url: string, origin: string, what: string): string {
   return url;
 }
 
-// RFC 9728 for the REST resource, then RFC 8414 for its authorization server. Every endpoint must
-// live on the API's own origin, so a tampered document cannot send tokens elsewhere.
 export async function discoverOAuthServer(
   apiBaseUrl: string,
   fetchFn: typeof fetch,
@@ -275,8 +273,6 @@ type LoopbackListener = {
 
 const LOOPBACK_ORIGIN = "http://127.0.0.1";
 
-// The request target as a URL on the loopback origin, or null when it is malformed or names
-// another host.
 function callbackTarget(target: string | undefined): URL | null {
   if (!target?.startsWith("/")) return null;
   try {
@@ -287,9 +283,6 @@ function callbackTarget(target: string | undefined): URL | null {
   }
 }
 
-// RFC 8252 section 7.3: listen on an ephemeral loopback port for the one callback that carries
-// this attempt's state. Anything else gets an error page while the listener keeps waiting, so a
-// stray or forged request cannot end the login.
 export async function startLoopbackListener(
   expectedState: string,
   timeoutMs: number,
@@ -383,7 +376,7 @@ export function openInBrowser(url: string): void {
     child.on("error", () => undefined);
     child.unref();
   } catch {
-    // The URL is printed as well, so a missing opener only costs a copy and paste.
+    return;
   }
 }
 

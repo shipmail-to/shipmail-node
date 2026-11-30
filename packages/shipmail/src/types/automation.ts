@@ -81,7 +81,7 @@ export type AutomationRun = {
  * - `policy_version_outdated`: the active version was saved under an older Assistant policy; save it again.
  * - `trigger_mailbox_outside_scope`: the trigger watches a mailbox the scope leaves out; a run on mail from it fails.
  * - `owner_unavailable`: the person who owns it lost access.
- * - `message_not_live`, `mailbox_not_in_trigger`, `message_in_junk`: only in a test result, about the message.
+ * - `message_not_live`, `mailbox_not_in_trigger`, `own_message`, `message_in_junk`: only in a test result, about the message.
  * - `models_disabled`: AI models are off for the organization or the platform, and it uses a semantic condition or writes replies.
  * - `model_budget_exhausted`: the AI budget is used up.
  */
@@ -94,6 +94,7 @@ export type AutomationBlockedReason =
   | "owner_unavailable"
   | "message_not_live"
   | "mailbox_not_in_trigger"
+  | "own_message"
   | "message_in_junk"
   | "models_disabled"
   | "model_budget_exhausted";
@@ -102,8 +103,13 @@ export type AutomationBlockedReason =
  * Why a Send-mode automation runs, but writes drafts instead of sending:
  * - `automatic_send_disabled`: automatic sending is off for the organization.
  * - `writing_style_required`: the writing style it drafts with (pinned when it was saved) has not passed its check.
+ * - `automatic_send_reply_to_differs`: test results only. A reply to the message goes to someone
+ *   other than its sender alone, such as a Reply-To address, so it is written as a draft.
  */
-export type AutomationSendDegradedReason = "automatic_send_disabled" | "writing_style_required";
+export type AutomationSendDegradedReason =
+  | "automatic_send_disabled"
+  | "writing_style_required"
+  | "automatic_send_reply_to_differs";
 
 export type Automation = {
   readonly object: "automation";
@@ -139,6 +145,7 @@ export type AutomationTestCondition = {
   readonly confidence: number | null;
   readonly not_evaluated_reason:
     | "earlier_condition_failed"
+    | "own_message"
     | "models_disabled"
     | "model_budget_exhausted"
     | "classifier_failed"

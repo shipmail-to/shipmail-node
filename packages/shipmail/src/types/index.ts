@@ -16,10 +16,13 @@ export type {
   ResendSubscriberConfirmationParams,
   ResubscribeSubscriberParams,
   Subscriber,
+  SubscriberInvalidReason,
   SubscriberOutcome,
   SubscriberResult,
   SubscriberSkipReason,
   SubscriberStatus,
+  UnsubscribeScope,
+  UnsubscribeSubscriberParams,
   UpdateAudienceFeedParams,
   UpdateAudienceParams,
   UpdateSubscriberParams,
@@ -54,15 +57,33 @@ export type {
 export { BOOKING_LINK_STATUSES } from "./booking-link.js";
 export type {
   BookingPage,
+  BookingPageDateOverride,
+  BookingPageFollowUpMinutes,
+  BookingPageQuestion,
+  BookingPageQuestionInput,
+  BookingPageQuestionType,
+  BookingPageReminderMinutes,
   BookingPageSlot,
   BookingPageSlots,
+  BookingPageTimeInterval,
+  BookingPageWeeklyInterval,
   ConferencingProviderId,
   CreateBookingPageParams,
   GetBookingPageSlotsParams,
   ListBookingPagesParams,
   UpdateBookingPageParams,
 } from "./booking-page.js";
-export { CONFERENCING_PROVIDER_IDS } from "./booking-page.js";
+export {
+  BOOKING_PAGE_FOLLOW_UP_MINUTES,
+  BOOKING_PAGE_QUESTION_TYPES,
+  BOOKING_PAGE_REMINDER_MINUTES,
+  CONFERENCING_PROVIDER_IDS,
+} from "./booking-page.js";
+export type {
+  BookingSettings,
+  BookingSettingsValues,
+  UpdateBookingSettingsParams,
+} from "./booking-settings.js";
 export type {
   CalendarAttendee,
   CalendarAttendeeInput,
@@ -92,6 +113,7 @@ export type {
 } from "./calendar.js";
 export type {
   CapabilitiesResponse,
+  CapabilityAliases,
   CapabilityOrganization,
   CapabilityResourceConstraints,
 } from "./capabilities.js";
@@ -141,6 +163,7 @@ export type {
   UpdateCustomerParams,
   UpsertCustomerParams,
 } from "./customer.js";
+export type { DocsSearchResponse, DocsSearchResult, SearchDocsParams } from "./docs.js";
 export type {
   CreateDomainParams,
   Domain,
@@ -203,10 +226,12 @@ export {
   MAILBOX_IMPORT_STATUSES,
 } from "./import.js";
 export type {
+  AttentionFilters,
   AutoReply,
   CreatedMailboxAppPassword,
   CreateInboxDraftParams,
   CreateInboxReplyDraftParams,
+  CreateMailboxAliasParams,
   CreateMailboxAppPasswordParams,
   CreateMailboxFolderParams,
   CreateMailboxForwardingParams,
@@ -224,6 +249,7 @@ export type {
   InboxEmailHeader,
   InboxFullMessage,
   InboxKeyword,
+  InboxMentionedContact,
   InboxMessage,
   InboxMessageAction,
   InboxMessageCategory,
@@ -245,6 +271,8 @@ export type {
   ListInboxThreadsParams,
   ListMailboxesParams,
   Mailbox,
+  MailboxAlias,
+  MailboxAliasList,
   MailboxAppPassword,
   MailboxAppPasswordList,
   MailboxAppPasswordPurpose,
@@ -280,6 +308,7 @@ export type {
   UpdateMailboxParams,
   UpdateMailboxRulesParams,
 } from "./mailbox.js";
+export { INBOX_THREAD_ATTENTION_STATES } from "./mailbox.js";
 export type {
   Invitation,
   InvitationList,
@@ -290,10 +319,12 @@ export type {
   MemberMailboxAccess,
   MemberMailboxAccessScope,
   MemberRole,
+  SetMemberManageOnlyParams,
 } from "./member.js";
 export type {
   CalendarInvitationResponse,
   CalendarInvitationResponseResult,
+  HeldMessage,
   InjectSandboxInboundParams,
   ListMessageAnalyticsParams,
   ListMessagesParams,
@@ -301,6 +332,9 @@ export type {
   Message,
   MessageAnalytics,
   MessageAnalyticsPage,
+  MessageBatch,
+  MessageBatchItem,
+  MessageBatchItemError,
   MessageMetadata,
   MessageRuleDisposition,
   OutboundHeader,
@@ -312,12 +346,15 @@ export type {
   ScheduledMessageList,
   ScheduledMessageRecipient,
   ScheduledMessageUploadedAttachment,
+  SendArchiveStatus,
+  SendMessageBatchParams,
   SendMessageParams,
   StageAttachmentParams,
   StagedAttachment,
   StagedAttachmentUpload,
   UpdateScheduledMessageParams,
 } from "./message.js";
+export { isHeldMessage, isMessageBatchItemError, MAX_MESSAGE_BATCH_SIZE } from "./message.js";
 export type {
   CreateNewsletterDomainParams,
   CreateNewsletterFromChangelogParams,
@@ -383,6 +420,41 @@ export type {
 } from "./newsletter.js";
 export { NEWSLETTER_RECIPIENT_REASONS, NEWSLETTER_RECIPIENT_STATUSES } from "./newsletter.js";
 export type {
+  CreateNewsletterFlowParams,
+  GetNewsletterFlowStatsParams,
+  ListNewsletterFlowRunsParams,
+  ListNewsletterFlowRunsResponse,
+  ListNewsletterFlowsParams,
+  ListNewsletterFlowsResponse,
+  NewsletterFlow,
+  NewsletterFlowActiveStepCount,
+  NewsletterFlowCondition,
+  NewsletterFlowDetail,
+  NewsletterFlowEmail,
+  NewsletterFlowEventKind,
+  NewsletterFlowGraph,
+  NewsletterFlowHrefMatch,
+  NewsletterFlowRun,
+  NewsletterFlowRunState,
+  NewsletterFlowStartResult,
+  NewsletterFlowStartStatus,
+  NewsletterFlowStats,
+  NewsletterFlowStatus,
+  NewsletterFlowStep,
+  NewsletterFlowStepEventCount,
+  NewsletterFlowStopReason,
+  NewsletterFlowTemplate,
+  NewsletterFlowTrigger,
+  NewsletterFlowVersion,
+  PublishNewsletterFlowParams,
+  PublishNewsletterFlowResponse,
+  SaveNewsletterFlowDraftParams,
+  SaveNewsletterFlowEmailParams,
+  StartNewsletterFlowRunsParams,
+  StartNewsletterFlowRunsResponse,
+  UpdateNewsletterFlowParams,
+} from "./newsletter-flow.js";
+export type {
   OrganizationAccess,
   OrganizationAiSettings,
   OrganizationSettings,
@@ -426,12 +498,16 @@ export type {
   ListSuppressionsParams,
   NewsletterOptOutLift,
   NewsletterOptOutSuppression,
+  RemoveSuppressionsBatchParams,
+  RemoveSuppressionsBatchResult,
   ResubscribeNewsletterOptOutParams,
   Suppression,
   SuppressionEntry,
   SuppressionListReason,
   SuppressionReason,
   SuppressionRemoval,
+  SuppressionRemovalOutcome,
+  SuppressionRemovalResult,
   SuppressionScope,
 } from "./suppression.js";
 export type {
@@ -483,4 +559,5 @@ export type {
   UpdateWelcomeStepParams,
   WelcomeSequence,
   WelcomeStep,
+  WelcomeStepCondition,
 } from "./welcome-sequence.js";

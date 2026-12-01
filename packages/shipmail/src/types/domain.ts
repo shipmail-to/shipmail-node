@@ -161,3 +161,6 @@ export type DomainRegistrationInfo = {
   readonly currency: string;
   readonly registered_at: string;
 };
+
+export type DomainLogo = { readonly url: string };
+export type DomainLogoContentType = "image/png" | "image/jpeg";

@@ -6,6 +6,8 @@ import type {
   Domain,
   DomainDnsRecordSet,
   DomainHealth,
+  DomainLogo,
+  DomainLogoContentType,
   DomainSearchResult,
   DomainVerificationResult,
   ListDomainsParams,
@@ -71,6 +73,29 @@ export class Domains extends ApiResource {
       method: "PATCH",
       path: `/domains/${encodeURIComponent(id)}`,
       body: params,
+      methodOptions: options,
+    });
+  }
+
+  uploadLogo(
+    id: string,
+    bytes: ArrayBuffer | Uint8Array,
+    contentType: DomainLogoContentType,
+    options?: MethodOptions,
+  ): Promise<DomainLogo> {
+    return this.client.request<DomainLogo>({
+      method: "PUT",
+      path: `/domains/${encodeURIComponent(id)}/logo`,
+      rawBody: bytes,
+      contentType,
+      methodOptions: options,
+    });
+  }
+
+  removeLogo(id: string, options?: MethodOptions): Promise<void> {
+    return this.client.request<void>({
+      method: "DELETE",
+      path: `/domains/${encodeURIComponent(id)}/logo`,
       methodOptions: options,
     });
   }

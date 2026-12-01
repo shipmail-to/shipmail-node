@@ -22,6 +22,11 @@ import type {
 } from "../types/audience.js";
 import type { MethodOptions, PaginatedResponse } from "../types/common.js";
 import type {
+  NewsletterDesign,
+  NewsletterDesignState,
+  PublishAudienceDesignBody,
+} from "../types/newsletter-design.js";
+import type {
   CreateSegmentParams,
   ListSegmentsResponse,
   Segment,
@@ -382,6 +387,40 @@ export class Audiences extends ApiResource {
 
   listAutoPaginating(params?: Omit<ListAudiencesParams, "cursor">): Page<Audience> {
     return new Page<Audience>(this.client, "/audiences", { limit: params?.limit });
+  }
+
+  getDesign(id: string, options?: MethodOptions): Promise<NewsletterDesignState> {
+    return this.client.request<NewsletterDesignState>({
+      method: "GET",
+      path: `/audiences/${encodeURIComponent(id)}/design`,
+      methodOptions: options,
+    });
+  }
+
+  updateDesign(
+    id: string,
+    design: NewsletterDesign,
+    options?: MethodOptions,
+  ): Promise<NewsletterDesignState> {
+    return this.client.request<NewsletterDesignState>({
+      method: "PUT",
+      path: `/audiences/${encodeURIComponent(id)}/design`,
+      body: design,
+      methodOptions: options,
+    });
+  }
+
+  publishDesign(
+    id: string,
+    expectedDraft: NewsletterDesign,
+    options?: MethodOptions,
+  ): Promise<NewsletterDesignState> {
+    return this.client.request<NewsletterDesignState>({
+      method: "POST",
+      path: `/audiences/${encodeURIComponent(id)}/design/publish`,
+      body: { expected_draft: expectedDraft } satisfies PublishAudienceDesignBody,
+      methodOptions: options,
+    });
   }
 
   get(id: string, options?: MethodOptions): Promise<Audience> {

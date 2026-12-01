@@ -96,6 +96,7 @@ export class ValidationError extends ShipmailError {
     options?: {
       readonly requestId?: string | undefined;
       readonly details?: readonly ErrorDetail[] | undefined;
+      readonly code?: string | undefined;
       readonly reason?: string | undefined;
       readonly actionUrl?: string | undefined;
     },
@@ -104,6 +105,7 @@ export class ValidationError extends ShipmailError {
       status: 422,
       type: "validation_error",
       requestId: options?.requestId,
+      code: options?.code,
       retryable: false,
       reason: options?.reason,
       actionUrl: options?.actionUrl,
@@ -284,6 +286,7 @@ export function mapErrorFromResponse(
       return new ValidationError(error.message, {
         requestId: rid,
         details: error.details,
+        code,
         ...recovery,
       });
     case "not_found":

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.12 (2026-12-01)
+
+
+### Features
+
+* **bookings:** guest cancellations, booking history API, multiple reminders and email fixes
+* **newsletters:** Design tab, design API and docs
+* **team:** invite colleagues by their work address
+
 ## 0.6.11 (2026-11-30)
 
 

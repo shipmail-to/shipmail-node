@@ -251,6 +251,7 @@ export type {
   MailboxRuleMoveTarget,
   MailboxRules,
   Member,
+  MemberInvitationErrorCode,
   MemberMailboxAccess,
   MemberMailboxAccessScope,
   MemberRole,
@@ -504,9 +505,17 @@ export { verifyWebhook } from "./webhook-verification.js";
 
 // Default export for convenience
 export { ShipmailClient as default } from "./client.js";
+export type { Booking, BookingAnswer, BookingStatus, ListBookingsParams } from "./types/booking.js";
 export type {
   BookingSettings,
   BookingSettingsValues,
   UpdateBookingSettingsParams,
 } from "./types/booking-settings.js";
 export type { DocsSearchResponse, DocsSearchResult, SearchDocsParams } from "./types/docs.js";
+export type { DomainLogo, DomainLogoContentType } from "./types/domain.js";
+export type {
+  NewsletterDesign,
+  NewsletterDesignFont,
+  NewsletterDesignState,
+  PublishAudienceDesignBody,
+} from "./types/newsletter-design.js";

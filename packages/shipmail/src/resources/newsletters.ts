@@ -36,7 +36,11 @@ import type {
 const METHOD_OPTION_KEYS = ["timeout", "signal", "headers", "idempotencyKey"] as const;
 
 function isMethodOptions(value: PreviewNewsletterParams | MethodOptions): value is MethodOptions {
-  return !("preview_as" in value) && METHOD_OPTION_KEYS.some((key) => key in value);
+  return (
+    !("preview_as" in value) &&
+    !("design" in value) &&
+    METHOD_OPTION_KEYS.some((key) => key in value)
+  );
 }
 
 function path(id: string): string {

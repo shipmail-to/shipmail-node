@@ -1,4 +1,5 @@
 import type { PaginationParams } from "./common.js";
+import type { NewsletterDesign } from "./newsletter-design.js";
 
 export type NewsletterStatus =
   | "draft"
@@ -40,7 +41,7 @@ export type NewsletterAssetContentType =
   | "video/webm";
 export type NewsletterUrlSource = "href" | "image_src" | "video_href" | "text";
 export type NewsletterChangelogTone = "concise" | "friendly" | "technical";
-export type NewsletterCalloutVariant = "accent" | "info" | "warning" | "success";
+export type NewsletterCalloutVariant = "accent" | "info" | "warning" | "success" | "surface";
 export type NewsletterColumnRatio = "50-50" | "33-67" | "67-33";
 export type NewsletterColumnImageFit = "natural" | "contain" | "cover";
 export type NewsletterButtonAlign = "left" | "center" | "right";
@@ -225,6 +226,7 @@ export type NewsletterPreviewAs =
   | { readonly type: "subscriber"; readonly subscriber_id: string };
 
 export type PreviewNewsletterParams = {
+  readonly design?: NewsletterDesign | undefined;
   /** Defaults to `{ type: "sample" }`. A subscriber preview also needs the `audiences:read` scope. */
   readonly preview_as?: NewsletterPreviewAs | undefined;
 };
@@ -582,6 +584,7 @@ type NewsletterBlockContent =
     }
   | {
       readonly type: "button";
+      readonly color_role?: "accent" | "text" | undefined;
       readonly label: string;
       readonly url: string;
       readonly align?: NewsletterButtonAlign | undefined;

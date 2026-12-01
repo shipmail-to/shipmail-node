@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { ShipmailClient } from "../../client.js";
 import type { Audience, AudienceFeed, Subscriber } from "../../types/audience.js";
 import type { PaginatedResponse } from "../../types/common.js";
+import { newsletterDesignFixture } from "../fixtures/newsletter-design.js";
 
 function createClient(
   handler: (input: string | URL | Request, init?: RequestInit) => Response | Promise<Response>,
@@ -451,4 +452,42 @@ describe("Audiences.subscribers", () => {
 
     expect(await client.audiences.subscribers.remove("aud_123", "audmem_1")).toBeUndefined();
   });
+});
+
+test("read, replace and publish an audience design and preview it without saving", async () => {
+  const draft = newsletterDesignFixture;
+  const state = {
+    object: "newsletter_design",
+    audience_id: "aud_123",
+    draft,
+    published_version_id: null,
+    published: null,
+  };
+  const requests: { method: string | undefined; path: string; body: string | null }[] = [];
+  const client = createClient((url, init) => {
+    requests.push({
+      method: init?.method,
+      path: new URL(String(url)).pathname,
+      body: typeof init?.body === "string" ? init.body : null,
+    });
+    return Response.json(state);
+  });
+  expect(await client.audiences.getDesign("aud_123")).toEqual(state);
+  expect(await client.audiences.updateDesign("aud_123", draft)).toEqual(state);
+  expect(await client.audiences.publishDesign("aud_123", draft)).toEqual(state);
+  await client.newsletters.preview("nws_123", { design: draft });
+  expect(requests).toEqual([
+    { method: "GET", path: "/v1/audiences/aud_123/design", body: null },
+    { method: "PUT", path: "/v1/audiences/aud_123/design", body: JSON.stringify(draft) },
+    {
+      method: "POST",
+      path: "/v1/audiences/aud_123/design/publish",
+      body: JSON.stringify({ expected_draft: draft }),
+    },
+    {
+      method: "POST",
+      path: "/v1/newsletters/nws_123/preview",
+      body: JSON.stringify({ design: draft }),
+    },
+  ]);
 });

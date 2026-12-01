@@ -43,6 +43,7 @@ export class Members extends ApiResource {
     });
   }
 
+  /** Work-address refusals carry a MemberInvitationErrorCode on ValidationError.code. */
   invite(params: InviteMemberParams, options?: MethodOptions): Promise<Invitation> {
     return this.client.request<Invitation>({
       method: "POST",
@@ -56,6 +57,22 @@ export class Members extends ApiResource {
     return this.client.request<void>({
       method: "DELETE",
       path: `/members/invitations/${encodeURIComponent(id)}`,
+      methodOptions: options,
+    });
+  }
+
+  approveInvitation(id: string, options?: MethodOptions): Promise<void> {
+    return this.client.request<void>({
+      method: "POST",
+      path: `/members/invitations/${encodeURIComponent(id)}/approve`,
+      methodOptions: options,
+    });
+  }
+
+  rejectInvitation(id: string, options?: MethodOptions): Promise<void> {
+    return this.client.request<void>({
+      method: "POST",
+      path: `/members/invitations/${encodeURIComponent(id)}/reject`,
       methodOptions: options,
     });
   }

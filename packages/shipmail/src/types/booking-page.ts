@@ -65,7 +65,11 @@ type BookingPageSchedulingInput = {
   /** 1 to 100, or null for no cap. The week starts on Monday. */
   readonly max_bookings_per_week?: number | null | undefined;
   /** Email the person who booked this long before the start. Null turns it off. */
-  readonly reminder_minutes_before?: BookingPageReminderMinutes | null | undefined;
+  readonly reminder_minutes_before?:
+    | BookingPageReminderMinutes
+    | readonly number[]
+    | null
+    | undefined;
   /** Email the person who booked this long after the end. Null turns it off. */
   readonly follow_up_minutes_after?: BookingPageFollowUpMinutes | null | undefined;
   /** Up to 2000 characters. Required when `follow_up_minutes_after` is set. */
@@ -103,7 +107,9 @@ export type BookingPage = {
   readonly date_overrides: readonly BookingPageDateOverride[];
   readonly max_bookings_per_day: number | null;
   readonly max_bookings_per_week: number | null;
+  /** Returns the largest preset at or below the first offset, with a minimum of 15 minutes. Null when reminders are off. */
   readonly reminder_minutes_before: BookingPageReminderMinutes | null;
+  readonly reminders_minutes_before: readonly number[];
   readonly follow_up_minutes_after: BookingPageFollowUpMinutes | null;
   readonly follow_up_message: string | null;
   readonly created_at: string;

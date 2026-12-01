@@ -54,7 +54,9 @@ import {
   type NewsletterAssetContentType,
   type NewsletterAssetUpload,
   type NewsletterBlock,
+  type NewsletterDesign,
   type NewsletterFlowVersion,
+  type PreviewNewsletterParams,
   ReconciliationRequiredError,
   type Reminder,
   type ReplyToMessageParams,
@@ -1163,6 +1165,8 @@ Usage:
   shipmail domains search <keyword>
   shipmail domains create <name>
   shipmail domains get <id>
+  shipmail domains upload-logo <id> <file>
+  shipmail domains remove-logo <id>
   shipmail domains update <id> [--public-name "Example"] [--catch-all-mailbox-id <id>|none]
   shipmail domains dns-records <id>
   shipmail domains health <id> [--json]
@@ -1200,6 +1204,8 @@ Usage:
   shipmail members invitations list
   shipmail members invite <email> --role admin|member [--all-mailboxes] [--mailbox <mailbox-id> ...] [--newsletter-editor] [--manage-only] [--idempotency-key key]
   shipmail members invitations cancel <invitation-id>
+  shipmail members invitations approve <invitation-id>
+  shipmail members invitations reject <invitation-id>
   shipmail members mailboxes grant <member-id> <mailbox-id>
   shipmail members mailboxes revoke <member-id> <mailbox-id>
   shipmail members manage-only <member-id> on|off
@@ -1238,6 +1244,7 @@ Usage:
   shipmail scheduled-messages get <message-id>
   shipmail scheduled-messages update <message-id> --to user@example.com --subject "Hi" --scheduled-at ISO (--text "Hello" | --html "<p>Hello</p>") [--attach file ...] [--staged-attachment-id sat_...]
   shipmail scheduled-messages cancel <message-id>
+  Scheduled message commands follow your mailbox access and the key's mailbox limits.
   shipmail reply-scans create --mailbox-id mbx --after ISO [--before ISO]
   shipmail reply-scans status <scan-id>
   shipmail reply-scans results <scan-id> [--limit 25] [--cursor cur]
@@ -1294,7 +1301,7 @@ Usage:
     --blocks @blocks.json | --markdown @issue.md \\
     [--feed-entry-url https://example.com/post] [--styling-mode styled|plain] [--track-engagement true|false] [--add-utm-tags true|false] [--publish-target email_and_website|email|website] [--view-in-browser true|false]
   shipmail newsletters update nws_789 --subject "Updated subject" [--blocks @blocks-v2.json | --markdown @issue.md] [--feed-entry-url https://example.com/post] [--styling-mode styled|plain] [--track-engagement true|false] [--add-utm-tags true|false] [--view-in-browser true|false] [--subject-b "Second subject" | --clear-subject-b] [--subject-test-percent 1..25] [--subject-test-hours 1..72]
-  shipmail newsletters preview <id> [--subscriber-id audmem_123]  (the email as delivered, for a sample reader or one subscriber)
+  shipmail newsletters preview <id> [--subscriber-id audmem_123] [--design JSON|@design.json]
   shipmail newsletters recipients list <id> [--status pending|retrying|sending|sent|delivered|bounced|complained|failed|skipped|unsubscribed] [--reason opted_out|suppressed|never_email|undeliverable_domain|dormant|last_chance_waiting|no_longer_eligible|cancelled|content_in_review|email_removed|condition_not_met|skipped_other|bounced|complained|unsubscribed|send_failed] [--limit 25] [--cursor cur]
   shipmail newsletters recipients by-email <id> <email>
   shipmail newsletters preflight <id>
@@ -1336,6 +1343,9 @@ Usage:
   shipmail audiences list [--limit 25] [--cursor cur]
   shipmail audiences create <name> --consent-source "Signup form" [--description "..."]
   shipmail audiences get <id>
+  shipmail audiences design get <audience-id>
+  shipmail audiences design update <audience-id> --design JSON|@design.json
+  shipmail audiences design publish <audience-id> --design JSON|@approved-design.json
   shipmail audiences update <id> [--name "..."] [--description "..."] [--view-in-browser-default true|false] [--track-engagement-default true|false] [--publish-target-default email_and_website|email|website] [--add-utm-tags-default true|false] [--feed-entry-url-default <url|null>] [--cleanup true|false] [--cleanup-ignored-issues 2..100] [--cleanup-inactive-days 30..3650] [--cleanup-send-last-chance true|false] [--confirmation-email-copy <JSON|@file|null>] [--last-chance-email-copy <JSON|@file|null>]
   shipmail audiences delete <id>
   shipmail audiences feed get <audience-id>
@@ -1373,12 +1383,13 @@ Usage:
   shipmail calendar availability --mailbox hello@example.com --from 2026-08-03T00:00:00Z --to 2026-08-04T00:00:00Z [--duration 30] [--timezone Europe/Paris] [--days 1,2,3,4,5] [--window-start 540] [--window-end 1020]
   shipmail booking-settings get
   shipmail booking-settings update [--accent "#2563eb"] [--corners round|soft|square] [--show-badge true|false] [--embed-site example.com ... | --clear-embed-sites]
+  shipmail bookings list [--booking-page-id <id>] [--status confirmed|cancelled] [--from <timestamp>] [--to <timestamp>] [--limit 25] [--cursor <cursor>]
   shipmail booking-pages list [--limit 25] [--cursor cur]
-  shipmail booking-pages create --name "Intro" --mailbox hello@example.com --slug intro --duration-minutes 30 --availability-days 1,2,3,4,5 --window-start-minutes 540 --window-end-minutes 1020 --timezone America/New_York [--lock-timezone true] [--conferencing-provider zoom|google_meet] [--notify-host true|false] [--require-email-verification true|false] [--questions JSON|@file] [--duration-options 15,30,60] [--weekly-hours JSON|@file] [--date-overrides JSON|@file] [--max-bookings-per-day 4] [--max-bookings-per-week 12] [--reminder-minutes-before 15|60|120|1440|2880] [--follow-up-minutes-after 60|1440 --follow-up-message "..."|@file]
+  shipmail booking-pages create --name "Intro" --mailbox hello@example.com --slug intro --duration-minutes 30 --availability-days 1,2,3,4,5 --window-start-minutes 540 --window-end-minutes 1020 --timezone America/New_York [--lock-timezone true] [--conferencing-provider zoom|google_meet] [--notify-host true|false] [--require-email-verification true|false] [--questions JSON|@file] [--duration-options 15,30,60] [--weekly-hours JSON|@file] [--date-overrides JSON|@file] [--max-bookings-per-day 4] [--max-bookings-per-week 12] [--reminder-minutes-before 60,1440] [--follow-up-minutes-after 60|1440 --follow-up-message "..."|@file]
   shipmail booking-pages create --name "Consult" --mailbox hello@example.com --slug consult --duration-minutes 30 --timezone Europe/Lisbon --weekly-hours '[{"day":1,"start_minutes":540,"end_minutes":720},{"day":1,"start_minutes":780,"end_minutes":1020}]'
   shipmail booking-pages get <id>
   shipmail booking-pages slots <id> [--from 2026-11-09T00:00:00Z] [--to 2026-11-16T00:00:00Z] [--duration 60]
-  shipmail booking-pages update <id> [--name "..."] [--lock-timezone true|false] [--conferencing-provider zoom|google_meet|none] [--active false] [--notify-host true|false] [--require-email-verification true|false] [--questions JSON|@file] [--duration-options 15,30,60|none] [--weekly-hours JSON|@file] [--date-overrides JSON|@file] [--max-bookings-per-day 4|none] [--max-bookings-per-week 12|none] [--reminder-minutes-before 1440|none] [--follow-up-minutes-after 60|1440|none] [--follow-up-message "..."|@file|none]
+  shipmail booking-pages update <id> [--name "..."] [--lock-timezone true|false] [--conferencing-provider zoom|google_meet|none] [--active false] [--notify-host true|false] [--require-email-verification true|false] [--questions JSON|@file] [--duration-options 15,30,60|none] [--weekly-hours JSON|@file] [--date-overrides JSON|@file] [--max-bookings-per-day 4|none] [--max-bookings-per-week 12|none] [--reminder-minutes-before 60,1440|none] [--follow-up-minutes-after 60|1440|none] [--follow-up-message "..."|@file|none]
   shipmail booking-pages delete <id>
   shipmail booking-links list [--status open|booked|expired|revoked] [--limit 25] [--cursor cur]
   shipmail booking-links create --name "Call with Sam" --mailbox hello@example.com --duration-minutes 30 --timezone Europe/Lisbon --range 2026-11-02T09:00:00Z/2026-11-02T12:00:00Z [--range ...] [--source-page bkp_...] [--max-bookings 1|unlimited] [--expires-at 2026-11-10T00:00:00Z]
@@ -1484,6 +1495,7 @@ Member invitations and mailbox sharing:
   members manage-only <member-id> on switches an Owner or Admin to Manage only, which removes their
   mailbox access and revokes their credentials that reach mail; off restores mail access and takes
   a seat. Only the Owner restores access.
+  Work-address invitations need approval after a claim. An address without a mailbox can return code=invite_no_mailbox.
 
 Newsletter styling:
   --styling-mode <styled|plain>  styled applies Shipmail's email theme. plain sends your HTML without injected styles, width, or centering, so the reader's email client styles it.
@@ -1988,6 +2000,25 @@ async function runDomains(client: ShipmailClient, parsed: ParsedArgs, out: Outpu
   }
   if (subcommand === "get") {
     writeJson(out, await client.domains.get(requirePositional(parsed.positional, 2, "domain id")));
+    return;
+  }
+  if (subcommand === "upload-logo") {
+    const id = requirePositional(parsed.positional, 2, "domain id");
+    const file = requirePositional(parsed.positional, 3, "logo file");
+    const suffix = file.toLowerCase().split(".").at(-1);
+    const contentType =
+      suffix === "png" ? "image/png" : suffix === "jpg" || suffix === "jpeg" ? "image/jpeg" : null;
+    if (contentType === null) throw new CliUsageError("Choose a PNG or JPEG file.");
+    writeJson(
+      out,
+      await client.domains.uploadLogo(id, await readFile(realpathSync(file)), contentType),
+    );
+    return;
+  }
+  if (subcommand === "remove-logo") {
+    const id = requirePositional(parsed.positional, 2, "domain id");
+    await client.domains.removeLogo(id);
+    writeJson(out, { ok: true, id });
     return;
   }
   if (subcommand === "update") {
@@ -3176,9 +3207,11 @@ async function runMembers(client: ShipmailClient, parsed: ParsedArgs, out: Outpu
       writeJson(out, await client.members.listInvitations());
       return;
     }
-    if (command === "cancel") {
+    if (command === "cancel" || command === "approve" || command === "reject") {
       const invitationId = requirePositional(parsed.positional, 3, "invitation id");
-      await client.members.cancelInvitation(invitationId);
+      if (command === "approve") await client.members.approveInvitation(invitationId);
+      else if (command === "reject") await client.members.rejectInvitation(invitationId);
+      else await client.members.cancelInvitation(invitationId);
       writeJson(out, { ok: true, id: invitationId });
       return;
     }
@@ -4119,6 +4152,54 @@ async function runAudienceSegments(
   throw new CliUsageError("Unknown audiences segments command.");
 }
 
+const NEWSLETTER_DESIGN_SECTIONS = [
+  "brand",
+  "colors",
+  "type",
+  "shape",
+  "components",
+  "header",
+  "footer",
+] as const;
+
+function isNewsletterDesign(value: unknown): value is NewsletterDesign {
+  return (
+    isJsonObject(value) &&
+    NEWSLETTER_DESIGN_SECTIONS.every((section) => isJsonObject(value[section])) &&
+    typeof value["darkMode"] === "boolean"
+  );
+}
+
+async function readNewsletterDesign(value: string): Promise<NewsletterDesign> {
+  const design = await readJsonInput(value);
+  if (!isNewsletterDesign(design)) {
+    throw new CliUsageError(
+      `--design must be a newsletter design object with ${NEWSLETTER_DESIGN_SECTIONS.join(", ")} and darkMode.`,
+    );
+  }
+  return design;
+}
+
+async function runAudienceDesign(
+  client: ShipmailClient,
+  parsed: ParsedArgs,
+  out: Output,
+): Promise<void> {
+  const subcommand = parsed.positional[2];
+  const id = requirePositional(parsed.positional, 3, "audience id");
+  if (subcommand === "get") {
+    writeJson(out, await client.audiences.getDesign(id));
+  } else if (subcommand === "update") {
+    const design = await readNewsletterDesign(getRequiredString(parsed.options, "design"));
+    writeJson(out, await client.audiences.updateDesign(id, design));
+  } else if (subcommand === "publish") {
+    const design = await readNewsletterDesign(getRequiredString(parsed.options, "design"));
+    writeJson(out, await client.audiences.publishDesign(id, design));
+  } else {
+    throw new CliUsageError("Unknown audiences design command.");
+  }
+}
+
 async function runAudiences(
   client: ShipmailClient,
   parsed: ParsedArgs,
@@ -4127,6 +4208,10 @@ async function runAudiences(
   const subcommand = parsed.positional[1];
   if (subcommand === "subscribers") {
     await runSubscribers(client, parsed, out);
+    return;
+  }
+  if (subcommand === "design") {
+    await runAudienceDesign(client, parsed, out);
     return;
   }
   if (subcommand === "feed") {
@@ -4536,13 +4621,19 @@ async function runNewsletters(
   }
   if (subcommand === "preview") {
     const subscriberId = getString(parsed.options, "subscriber-id");
+    const designInput = getString(parsed.options, "design");
+    const design = designInput === undefined ? undefined : await readNewsletterDesign(designInput);
+    const params: PreviewNewsletterParams = {
+      ...(subscriberId !== undefined
+        ? { preview_as: { type: "subscriber", subscriber_id: subscriberId } }
+        : {}),
+      ...(design !== undefined ? { design } : {}),
+    };
     writeJson(
       out,
       await client.newsletters.preview(
         requirePositional(parsed.positional, 2, "newsletter id"),
-        subscriberId !== undefined
-          ? { preview_as: { type: "subscriber", subscriber_id: subscriberId } }
-          : undefined,
+        subscriberId !== undefined || design !== undefined ? params : undefined,
       ),
     );
     return;
@@ -5165,6 +5256,27 @@ async function readDateOverrides(
   return parsed;
 }
 
+function getReminderOffsets(
+  options: ParsedArgs["options"],
+): readonly number[] | (typeof BOOKING_PAGE_REMINDER_MINUTES)[number] | null | undefined {
+  const key = "reminder-minutes-before";
+  const value = getString(options, key);
+  if (value === undefined || value === "none")
+    return getNullableNumberChoice(options, key, BOOKING_PAGE_REMINDER_MINUTES);
+  const offsets = requireIntList(options, key);
+  if (
+    offsets.length > 3 ||
+    new Set(offsets).size !== offsets.length ||
+    offsets.some((offset) => offset < 5 || offset > 10_080)
+  ) {
+    throw new CliUsageError(
+      "--reminder-minutes-before takes up to three distinct integers from 5 to 10080, or none.",
+    );
+  }
+  const preset = BOOKING_PAGE_REMINDER_MINUTES.find((minutes) => minutes === offsets[0]);
+  return offsets.length === 1 && preset !== undefined ? preset : offsets;
+}
+
 async function readBookingPageScheduling(options: ParsedArgs["options"]) {
   return {
     duration_options: getDurationOptions(options),
@@ -5172,11 +5284,7 @@ async function readBookingPageScheduling(options: ParsedArgs["options"]) {
     date_overrides: await readDateOverrides(options),
     max_bookings_per_day: getNullableNumber(options, "max-bookings-per-day"),
     max_bookings_per_week: getNullableNumber(options, "max-bookings-per-week"),
-    reminder_minutes_before: getNullableNumberChoice(
-      options,
-      "reminder-minutes-before",
-      BOOKING_PAGE_REMINDER_MINUTES,
-    ),
+    reminder_minutes_before: getReminderOffsets(options),
     follow_up_minutes_after: getNullableNumberChoice(
       options,
       "follow-up-minutes-after",
@@ -5296,6 +5404,26 @@ async function runBookingSettings(
     return;
   }
   throw new CliUsageError("Unknown booking-settings command.");
+}
+
+async function runBookings(client: ShipmailClient, parsed: ParsedArgs, out: Output): Promise<void> {
+  if (parsed.positional[1] !== "list") throw new CliUsageError("Unknown bookings command.");
+  const options = parsed.options;
+  const status = getString(options, "status");
+  writeJson(
+    out,
+    await client.bookings.list({
+      booking_page_id: getString(options, "booking-page-id"),
+      status:
+        status === undefined
+          ? undefined
+          : enumValue<"confirmed" | "cancelled">("status", status, ["confirmed", "cancelled"]),
+      from: getString(options, "from"),
+      to: getString(options, "to"),
+      cursor: getString(options, "cursor"),
+      limit: getNumber(options, "limit"),
+    }),
+  );
 }
 
 async function runBookingPages(
@@ -5492,7 +5620,7 @@ function writeError(err: unknown, errOut: Output): void {
       : shipmailError.status === 503
         ? "Shipmail is temporarily unavailable. Check https://status.shipmail.to."
         : shipmailError.message;
-    const code = shipmailError.code === "service_unavailable" ? " code=service_unavailable" : "";
+    const code = shipmailError.code ? ` code=${shipmailError.code}` : "";
     errOut.write(`Error: ${message}${status}${requestId}${messageId}${code}\n`);
     const retryAfter = shipmailError.retryAfter;
     if (
@@ -5628,6 +5756,7 @@ export async function runCli(
     else if (command === "audiences") await runAudiences(client, parsed, out);
     else if (command === "calendar") await runCalendar(client, parsed, out);
     else if (command === "booking-settings") await runBookingSettings(client, parsed, out);
+    else if (command === "bookings") await runBookings(client, parsed, out);
     else if (command === "booking-pages") await runBookingPages(client, parsed, out);
     else if (command === "booking-links") await runBookingLinks(client, parsed, out);
     else throw new CliUsageError(`Unknown command: ${command}.`);

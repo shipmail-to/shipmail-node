@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 
 import { ShipmailClient } from "../../client.js";
+import { ValidationError } from "../../errors.js";
+import type { MemberInvitationErrorCode } from "../../index.js";
 import type { PaginatedResponse } from "../../types/common.js";
 import type { Invitation, Member, MemberRole } from "../../types/member.js";
 
@@ -98,6 +100,8 @@ describe("Members", () => {
   test("lists pending invitations", async () => {
     const invitation: Invitation = {
       object: "invitation",
+      status: "pending",
+      claim: null,
       id: "inv_bob",
       email: "bob@acme.com",
       role: "member",
@@ -120,6 +124,8 @@ describe("Members", () => {
   test("invites a person with an idempotency key", async () => {
     const invitation: Invitation = {
       object: "invitation",
+      status: "pending",
+      claim: null,
       id: "inv_carol",
       email: "carol@acme.com",
       role: "admin",
@@ -146,6 +152,37 @@ describe("Members", () => {
       { idempotencyKey: "invite-carol" },
     );
     expect(result).toEqual(invitation);
+  });
+
+  const refusalCodes: readonly MemberInvitationErrorCode[] = ["invite_no_mailbox"];
+  test.each(refusalCodes)("preserves the %s validation code", async (code) => {
+    const client = createClient(() =>
+      Response.json(
+        { error: { type: "validation_error", code, message: "Refused." } },
+        { status: 422 },
+      ),
+    );
+
+    const error = await client.members
+      .invite({ email: "carol@acme.com", role: "member" })
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ValidationError);
+    expect(error).toMatchObject({ code, status: 422 });
+  });
+
+  test("approves and rejects claims", async () => {
+    const attempts: string[] = [];
+    const client = createClient((input, init) => {
+      expect(init?.method).toBe("POST");
+      attempts.push(new URL(String(input)).pathname);
+      return new Response(null, { status: 204 });
+    });
+    await expect(client.members.approveInvitation("inv_bob")).resolves.toBeUndefined();
+    await expect(client.members.rejectInvitation("inv_lee")).resolves.toBeUndefined();
+    expect(attempts).toEqual([
+      "/v1/members/invitations/inv_bob/approve",
+      "/v1/members/invitations/inv_lee/reject",
+    ]);
   });
 
   test("cancels an invitation", async () => {

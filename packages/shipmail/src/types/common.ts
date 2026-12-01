@@ -40,6 +40,7 @@ export type ErrorDetail = {
   readonly field: string;
   readonly message: string;
   readonly code?: string | undefined;
+  readonly params?: Readonly<Record<string, string | number | boolean>> | undefined;
 };
 
 export type ApiErrorBody = {
@@ -49,7 +50,7 @@ export type ApiErrorBody = {
     /**
      * A stable code for this refusal, when the server gives one. For example
      * `external_send_requires_review` on an `authorization_error` when the API key holds email to
-     * outside addresses for review.
+     * outside addresses for review. Member invitation refusals carry a MemberInvitationErrorCode.
      */
     readonly code?: string | undefined;
     readonly request_id?: string | undefined;
@@ -122,6 +123,8 @@ export const WEBHOOK_EVENT_TYPES = [
   "calendar.event_cancelled",
   "calendar.rsvp_updated",
   "booking.created",
+  "booking.cancelled",
+  "booking.rescheduled",
   "subscriber.added",
   "newsletter.sent",
   "newsletter_flow.run_finished",

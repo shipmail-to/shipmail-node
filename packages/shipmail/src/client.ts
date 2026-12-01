@@ -4,6 +4,7 @@ import { Automations } from "./resources/automations.js";
 import { BookingLinks } from "./resources/booking-links.js";
 import { BookingPages } from "./resources/booking-pages.js";
 import { BookingSettingsResource } from "./resources/booking-settings.js";
+import { Bookings } from "./resources/bookings.js";
 import { Calendar } from "./resources/calendar.js";
 import { Capabilities } from "./resources/capabilities.js";
 import { Customers } from "./resources/customers.js";
@@ -118,6 +119,7 @@ export class ShipmailClient {
   readonly automations: Automations;
   readonly bookingLinks: BookingLinks;
   readonly bookingPages: BookingPages;
+  readonly bookings: Bookings;
   readonly bookingSettings: BookingSettingsResource;
   readonly capabilities: Capabilities;
   readonly calendar: Calendar;
@@ -171,6 +173,7 @@ export class ShipmailClient {
     this.automations = new Automations(this);
     this.bookingLinks = new BookingLinks(this);
     this.bookingPages = new BookingPages(this);
+    this.bookings = new Bookings(this);
     this.bookingSettings = new BookingSettingsResource(this);
     this.capabilities = new Capabilities(this);
     this.calendar = new Calendar(this);

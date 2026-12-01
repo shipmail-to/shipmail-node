@@ -37,8 +37,12 @@ export type ListMembersParams = PaginationParams;
 
 export type InvitationRole = "admin" | "member";
 
+export type MemberInvitationErrorCode = "invite_no_mailbox";
+
 export type Invitation = {
   readonly object: "invitation";
+  readonly status: "pending" | "awaiting_approval" | "expired";
+  readonly claim: { readonly email: string; readonly claimed_at: string } | null;
   readonly id: string;
   readonly email: string;
   readonly role: InvitationRole;

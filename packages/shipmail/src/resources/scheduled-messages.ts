@@ -7,6 +7,7 @@ import type {
   UpdateScheduledMessageParams,
 } from "../types/message.js";
 
+/** Each operation follows both the caller's mailbox access and the credential's limits. */
 export class ScheduledMessages extends ApiResource {
   list(
     params?: ListScheduledMessagesParams,

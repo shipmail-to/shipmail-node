@@ -323,8 +323,8 @@ Member output uses the roles `owner`, `admin`, and `member`. Its `mailbox_access
 `selected`; `mailbox_ids` is empty for `all`, while selected IDs may be limited to mailboxes the
 API key can reach.
 
-`members invite`, `members invitations cancel` and `members mailboxes grant|revoke` need the
-`members:write` permission, which no preset includes. The invitee receives an email and creates
+`members invite`, `members invitations cancel|approve|reject` and `members mailboxes grant|revoke` need the
+`members:write` permission, which no preset includes. Approve a work-address claim after confirming the colleague’s sign-in address. The invitee receives an email and creates
 their own account; the CLI never receives their credentials:
 
 ```bash

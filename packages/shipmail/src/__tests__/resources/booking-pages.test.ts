@@ -43,6 +43,7 @@ const mockPage: BookingPage = {
   max_bookings_per_day: null,
   max_bookings_per_week: null,
   reminder_minutes_before: null,
+  reminders_minutes_before: [],
   follow_up_minutes_after: null,
   follow_up_message: null,
   created_at: "2026-01-01T00:00:00Z",

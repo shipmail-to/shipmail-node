@@ -316,6 +316,7 @@ export type {
   InviteMemberParams,
   ListMembersParams,
   Member,
+  MemberInvitationErrorCode,
   MemberMailboxAccess,
   MemberMailboxAccessScope,
   MemberRole,

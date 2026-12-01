@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 
 import { describe, expect, test } from "bun:test";
 
+import designFixture from "./__fixtures__/newsletter-design.json";
 import { isMainModule, runCli } from "./cli.js";
 import { VERSION } from "./version.js";
 
@@ -1213,6 +1214,42 @@ describe("shipmail CLI", () => {
       newsletter_role: "editor",
     });
     expect(stdout.text()).toBe(`${JSON.stringify(response, null, 2)}\n`);
+  });
+
+  test.each(["invite_no_mailbox"])("prints the %s refusal code", async (refusal) => {
+    const stderr = createOutput();
+    const code = await runCli(["members", "invite", "sam@acme.com", "--role", "member"], {
+      stderr: stderr.out,
+      env: { SHIPMAIL_API_KEY: "sm_live_test" },
+      fetch: stubFetch(async () =>
+        jsonResponse(
+          {
+            error: { type: "validation_error", code: refusal, message: "Invitation refused." },
+          },
+          { status: 422 },
+        ),
+      ),
+    });
+
+    expect(code).toBe(1);
+    expect(stderr.text()).toContain(`Invitation refused. (HTTP 422) code=${refusal}`);
+  });
+
+  test.each(["approve", "reject"])("can %s an invitation claim", async (decision) => {
+    const stdout = createOutput();
+    const exitCode = await runCli(["members", "invitations", decision, "inv_sam"], {
+      stdout: stdout.out,
+      env: { SHIPMAIL_API_KEY: "sm_live_test" },
+      fetch: stubFetch(async (input, init) => {
+        expect(init?.method).toBe("POST");
+        expect(new URL(String(input)).pathname).toBe(
+          `/api/v1/members/invitations/inv_sam/${decision}`,
+        );
+        return new Response(null, { status: 204 });
+      }),
+    });
+    expect(exitCode).toBe(0);
+    expect(JSON.parse(stdout.text())).toEqual({ ok: true, id: "inv_sam" });
   });
 
   test("invites an admin with every mailbox", async () => {
@@ -5440,7 +5477,7 @@ describe("shipmail CLI", () => {
     const stderr = createOutput();
     let called = false;
     const code = await runCli(
-      ["booking-pages", "update", "bkp_1", "--reminder-minutes-before", "30"],
+      ["booking-pages", "update", "bkp_1", "--reminder-minutes-before", "60,60"],
       {
         stdout: createOutput().out,
         stderr: stderr.out,
@@ -5455,7 +5492,7 @@ describe("shipmail CLI", () => {
     expect(code).toBe(1);
     expect(called).toBe(false);
     expect(stderr.text()).toContain(
-      "--reminder-minutes-before must be one of: 15, 60, 120, 1440, 2880",
+      "--reminder-minutes-before takes up to three distinct integers from 5 to 10080",
     );
   });
 
@@ -6565,4 +6602,69 @@ describe("newsletter flows", () => {
     expect(stop).toBe(0);
     expect(stdout.text()).toContain("nwsrun_1");
   });
+});
+
+test("audience design commands and newsletter preview send the design request", async () => {
+  const requests: { method: string | undefined; path: string; body: string | null }[] = [];
+  const stdout = createOutput();
+  const stderr = createOutput();
+  const run = (args: string[]): Promise<number> =>
+    runCli(args, {
+      env: { SHIPMAIL_API_KEY: "sm_live_test" },
+      stdout: stdout.out,
+      stderr: stderr.out,
+      fetch: stubFetch((url, init) => {
+        requests.push({
+          method: init?.method,
+          path: new URL(String(url)).pathname,
+          body: typeof init?.body === "string" ? init.body : null,
+        });
+        return Response.json({});
+      }),
+    });
+  const json = JSON.stringify(designFixture);
+  expect(await run(["audiences", "design", "get", "aud_123"])).toBe(0);
+  expect(await run(["audiences", "design", "update", "aud_123", "--design", json])).toBe(0);
+  expect(await run(["audiences", "design", "publish", "aud_123"])).toBe(1);
+  expect(await run(["audiences", "design", "publish", "aud_123", "--design", json])).toBe(0);
+  expect(await run(["newsletters", "preview", "nws_123", "--design", json])).toBe(0);
+  expect(await run(["audiences", "design", "update", "aud_123", "--design", "{}"])).toBe(1);
+  expect(requests).toEqual([
+    { method: "GET", path: "/api/v1/audiences/aud_123/design", body: null },
+    { method: "PUT", path: "/api/v1/audiences/aud_123/design", body: json },
+    {
+      method: "POST",
+      path: "/api/v1/audiences/aud_123/design/publish",
+      body: JSON.stringify({ expected_draft: designFixture }),
+    },
+    {
+      method: "POST",
+      path: "/api/v1/newsletters/nws_123/preview",
+      body: JSON.stringify({ design: designFixture }),
+    },
+  ]);
+});
+
+test("bookings list forwards booking history filters", async () => {
+  const { out } = createOutput();
+  const code = await runCli(
+    ["bookings", "list", "--booking-page-id", "bkp_123", "--status", "cancelled", "--limit", "3"],
+    {
+      stdout: out,
+      env: { SHIPMAIL_API_KEY: "sm_live_test" },
+      fetch: stubFetch(async (input, init) => {
+        const url = new URL(String(input));
+        expect(url.pathname).toBe("/api/v1/bookings");
+        expect(init?.method).toBe("GET");
+        expect(url.searchParams.get("booking_page_id")).toBe("bkp_123");
+        expect(url.searchParams.get("status")).toBe("cancelled");
+        expect(url.searchParams.get("limit")).toBe("3");
+        return jsonResponse({
+          data: [],
+          pagination: { next_cursor: null, has_more: false, limit: 3 },
+        });
+      }),
+    },
+  );
+  expect(code).toBe(0);
 });

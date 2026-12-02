@@ -551,13 +551,17 @@ function organizationHeader(credential: Credential): Record<string, string> {
     : {};
 }
 
-async function createClient(parsed: ParsedArgs, options: RunCliOptions): Promise<ShipmailClient> {
+async function createClient(
+  parsed: ParsedArgs,
+  options: RunCliOptions,
+  scope: "organization" | "credential" = "organization",
+): Promise<ShipmailClient> {
   const env = cliEnv(options);
   const credential = await resolveCredential(parsed, options);
   const config: ShipmailConfig = {
     apiKey: credential.token,
     baseUrl: baseUrl(parsed, env),
-    defaultHeaders: organizationHeader(credential),
+    defaultHeaders: scope === "organization" ? organizationHeader(credential) : {},
     ...(options.fetch ? { fetch: options.fetch } : {}),
   };
   return new ShipmailClient(config);
@@ -1149,6 +1153,7 @@ Usage:
   shipmail docs search "<query>" [--limit 1-10] [--json]
   shipmail skills install [--global]  (adds the Shipmail skill for Claude Code, Codex and Cursor)
   shipmail capabilities
+  shipmail organization list  (organizations this credential reaches, with your role)
   shipmail organization access
   shipmail organization get
   shipmail organization update --default-timezone Europe/Paris|none
@@ -1404,6 +1409,8 @@ Organization settings:
                                   automatic_send_enabled is read-only.
   ai-settings prints each switch and, under effective, whether Shipmail has it in effect.
   update needs the organization:write permission and an Owner or Admin behind the credential.
+  list works without a default organization, so after a login that covers several, pick one of
+  its ids and sign in again with --organization.
 
 Calendar time zones:
   calendar availability without --timezone, and calendar events create without --timezone for a
@@ -5725,7 +5732,12 @@ export async function runCli(
       return 0;
     }
 
-    const client = await createClient(parsed, options);
+    const listsOrganizations = command === "organization" && parsed.positional[1] === "list";
+    const client = await createClient(
+      parsed,
+      options,
+      listsOrganizations ? "credential" : "organization",
+    );
     if (command === "organization") await runOrganization(client, parsed, out);
     else if (command === "automations") await runAutomations(client, parsed, out);
     else if (command === "domains") await runDomains(client, parsed, out);
@@ -5773,6 +5785,7 @@ async function runOrganization(
   out: Output,
 ): Promise<void> {
   const subcommand = parsed.positional[1];
+  if (subcommand === "list") return writeJson(out, await client.organization.list());
   if (subcommand === "access") return writeJson(out, await client.organization.access());
   if (subcommand === "get") return writeJson(out, await client.organization.get());
   if (subcommand === "update") {

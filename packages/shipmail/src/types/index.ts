@@ -458,7 +458,9 @@ export type {
 export type {
   OrganizationAccess,
   OrganizationAiSettings,
+  OrganizationList,
   OrganizationSettings,
+  ReachableOrganization,
   UpdateOrganizationAiSettingsParams,
   UpdateOrganizationParams,
 } from "./organization.js";

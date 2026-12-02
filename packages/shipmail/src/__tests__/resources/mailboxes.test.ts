@@ -191,6 +191,7 @@ const mockInboxMessages: InboxMessages = {
       category: "human",
       out_of_office_until: null,
       mentioned_contacts: null,
+      verification_code: "482913",
     },
   ],
   pagination: { limit: 10, total: 1, has_more: false, next_cursor: null },
@@ -261,6 +262,7 @@ const mockInboxThread: InboxThread = {
       category: "human",
       out_of_office_until: null,
       mentioned_contacts: null,
+      verification_code: null,
     },
   ],
 };

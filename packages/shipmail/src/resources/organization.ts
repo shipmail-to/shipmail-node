@@ -3,12 +3,26 @@ import type { MethodOptions } from "../types/common.js";
 import type {
   OrganizationAccess,
   OrganizationAiSettings,
+  OrganizationList,
   OrganizationSettings,
   UpdateOrganizationAiSettingsParams,
   UpdateOrganizationParams,
 } from "../types/organization.js";
 
 export class Organization extends ApiResource {
+  /**
+   * The organizations this credential reaches, with the role of the person it acts for. An OAuth
+   * connection may call it without X-Shipmail-Organization even when it covers several; an API
+   * key gets its own organization.
+   */
+  list(options?: MethodOptions): Promise<OrganizationList> {
+    return this.client.request<OrganizationList>({
+      method: "GET",
+      path: "/organizations",
+      methodOptions: options,
+    });
+  }
+
   /**
    * Whether the credential's organization can create mailboxes now, with its plan, trial and
    * mailbox capacity. Poll it after the owner pays: access appears once Shipmail has recorded the

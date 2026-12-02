@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.14 (2026-12-02)
+
+
+### Features
+
+* Shipmail Raycast extension, verification_code and GET /organizations
+
+
+### Bug Fixes
+
+* **sdk:** keep the public SDK packages free of the private contract package
+
 ## 0.6.13 (2026-12-01)
 
 

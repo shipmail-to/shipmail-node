@@ -315,6 +315,26 @@ describe("shipmail CLI", () => {
     expect(stdout.text()).toContain("shipmail_send_message");
   });
 
+  test("lists the organizations the credential reaches", async () => {
+    const stdout = createOutput();
+    let captured: CapturedRequest | undefined;
+    const code = await runCli(["organization", "list"], {
+      stdout: stdout.out,
+      env: { SHIPMAIL_API_KEY: "sm_live_test" },
+      fetch: stubFetch(async (input, init) => {
+        captured = { url: new URL(String(input)), init };
+        return jsonResponse({
+          object: "list",
+          data: [{ id: "org_1", name: "Acme", role: "owner" }],
+        });
+      }),
+    });
+
+    expect(code).toBe(0);
+    expect(captured?.url.href).toBe("https://shipmail.to/api/v1/organizations");
+    expect(stdout.text()).toContain('"role": "owner"');
+  });
+
   test("prints organization access", async () => {
     const stdout = createOutput();
     let captured: CapturedRequest | undefined;

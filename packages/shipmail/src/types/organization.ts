@@ -1,3 +1,19 @@
+export type ReachableOrganization = {
+  /** Send it as X-Shipmail-Organization on an OAuth connection with several organizations. */
+  readonly id: string;
+  readonly name: string;
+  /**
+   * Role of the person the credential acts for: who approved the OAuth connection or created the
+   * API key. Null when that person is not a member.
+   */
+  readonly role: "owner" | "super_admin" | "admin" | "member" | null;
+};
+
+export type OrganizationList = {
+  readonly object: "list";
+  readonly data: readonly ReachableOrganization[];
+};
+
 export type OrganizationAccess = {
   readonly object: "organization_access";
   readonly organization: {

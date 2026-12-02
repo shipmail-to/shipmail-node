@@ -4,6 +4,7 @@ import { ShipmailClient } from "../../client.js";
 import type {
   OrganizationAccess,
   OrganizationAiSettings,
+  OrganizationList,
   OrganizationSettings,
 } from "../../types/organization.js";
 
@@ -41,6 +42,18 @@ const aiSettings: OrganizationAiSettings = {
 };
 
 describe("Organization", () => {
+  test("sends GET /organizations", async () => {
+    const response: OrganizationList = {
+      object: "list",
+      data: [
+        { id: "org_1", name: "Acme", role: "owner" },
+        { id: "org_2", name: "Beta", role: null },
+      ],
+    };
+    const client = clientFor("GET", "/v1/organizations", response);
+    expect(await client.organization.list()).toEqual(response);
+  });
+
   test("sends GET /organization/access", async () => {
     const response: OrganizationAccess = {
       object: "organization_access",

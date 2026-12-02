@@ -155,6 +155,9 @@ function fakeServer(
     if (url.pathname === "/api/v1/domains") {
       return Promise.resolve(Response.json({ data: [], has_more: false, next_cursor: null }));
     }
+    if (url.pathname === "/api/v1/organizations") {
+      return Promise.resolve(Response.json({ object: "list", data: [] }));
+    }
     return Promise.resolve(Response.json({ error: "not found" }, { status: 404 }));
   };
   return {
@@ -498,6 +501,20 @@ describe("credential resolution", () => {
     const headers = new Headers(server.find("/api/v1/domains")[0]?.init?.headers);
     expect(headers.get("authorization")).toBe("Bearer access_1");
     expect(headers.get("x-shipmail-organization")).toBe("org_2");
+  });
+
+  test("lists organizations without the saved default organization", async () => {
+    const server = fakeServer();
+    const code = await runCli(["organization", "list"], {
+      env: {},
+      fetch: server.fetch,
+      credentialStore: memoryStore([storedLogin({ organizationId: "org_revoked" })]),
+      stdout: createOutput().out,
+    });
+    expect(code).toBe(0);
+    const headers = new Headers(server.find("/api/v1/organizations")[0]?.init?.headers);
+    expect(headers.get("authorization")).toBe("Bearer access_1");
+    expect(headers.has("x-shipmail-organization")).toBe(false);
   });
 
   test("asks to sign in when there is no credential", async () => {

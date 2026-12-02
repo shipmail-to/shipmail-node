@@ -230,6 +230,11 @@ export type InboxMessage = {
    * domains. `null` for any other category and while the message is held.
    */
   readonly mentioned_contacts: readonly InboxMentionedContact[] | null;
+  /**
+   * The sign-in, verification or one-time code the message carries, such as `482913`. `null`
+   * when there is none, for drafts, for a message in Junk and while the message is held.
+   */
+  readonly verification_code: string | null;
 };
 
 export type InboxMentionedContact = {

@@ -75,6 +75,7 @@ export type CalendarEvent = {
   readonly calendar_id: string | null;
   readonly uid: string | null;
   readonly title: string | null;
+  /** The language guests get: the one saved on the event, else the mailbox owner's. */
   readonly invitation_language: CalendarInvitationLanguage;
   readonly description: string | null;
   readonly location: string | null;
@@ -95,6 +96,57 @@ export type CalendarEvent = {
   readonly attendees: readonly CalendarAttendee[];
   readonly created_at: string | null;
   readonly updated_at: string | null;
+  /**
+   * True for an event of a subscribed calendar (an `xevt_` id), which cannot be changed or
+   * deleted. Its title is null unless the calendar shows titles.
+   */
+  readonly read_only: boolean;
+};
+
+export type CalendarKind = "mailbox" | "subscription";
+
+/** One of the mailbox's own calendars. */
+export type MailboxCalendar = {
+  readonly object: "calendar";
+  readonly id: string;
+  readonly kind: "mailbox";
+  readonly mailbox: string;
+  readonly name: string;
+  readonly color: string | null;
+  readonly is_default: boolean;
+  readonly read_only: boolean;
+};
+
+/**
+ * A calendar the mailbox owner subscribed to by address, listed only for a credential acting for
+ * that owner. Read-only; its address is never returned.
+ */
+export type SubscribedCalendar = {
+  readonly object: "calendar";
+  /** An `xcal_` id. Pass it as `calendar_id` to list its events. */
+  readonly id: string;
+  readonly kind: "subscription";
+  readonly mailbox: string;
+  readonly name: string;
+  readonly color: string | null;
+  readonly is_default: false;
+  readonly read_only: true;
+  readonly blocks_time: boolean;
+  readonly shows_titles: boolean;
+  readonly status: "pending" | "active";
+  readonly events_ready: boolean;
+  readonly last_synced_at: string | null;
+  readonly sync_failing: boolean;
+};
+
+export type CalendarSummary = MailboxCalendar | SubscribedCalendar;
+
+export type ListCalendarsParams = {
+  readonly mailbox: string;
+};
+
+export type CalendarList = {
+  readonly data: readonly CalendarSummary[];
 };
 
 export type CalendarEventMutationResult = CalendarEvent & {
@@ -110,6 +162,10 @@ export type ListCalendarEventsParams = PaginationParams & {
   readonly from: string;
   readonly to: string;
   readonly expand?: boolean | undefined;
+  /**
+   * One of the mailbox's own calendars, or a subscribed calendar's `xcal_` id. A subscribed
+   * calendar lists single occurrences only and cannot be searched with `q`.
+   */
   readonly calendar_id?: string | undefined;
   /**
    * Search text, 1 to 200 characters after trimming. Matches title, description, location and

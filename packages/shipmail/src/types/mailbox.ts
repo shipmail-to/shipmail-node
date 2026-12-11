@@ -536,6 +536,7 @@ export type MailboxRuleAction =
   | { readonly type: "mark_read" }
   | { readonly type: "star" }
   | { readonly type: "send_webhook" }
+  | { readonly type: "assign"; readonly member_id: string }
   /**
    * Forwards a copy to one of the mailbox's forwarding destinations. A pending destination
    * receives nothing until it is confirmed.

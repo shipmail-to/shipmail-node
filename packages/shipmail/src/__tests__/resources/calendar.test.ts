@@ -5,6 +5,7 @@ import type {
   CalendarAvailability,
   CalendarEvent,
   CalendarInvitationSkip,
+  CalendarList,
 } from "../../types/calendar.js";
 import type { PaginatedResponse } from "../../types/common.js";
 
@@ -50,6 +51,7 @@ const mockEvent: CalendarEvent = {
   attendees: [{ email: "guest@example.com", name: "Guest", status: "needs-action" }],
   created_at: null,
   updated_at: null,
+  read_only: false,
 };
 const skipped: CalendarInvitationSkip = {
   recipient: "guest@example.com",
@@ -218,5 +220,51 @@ describe("Calendar.availability", () => {
       days: [1, 3, 5],
     });
     expect(result.object).toBe("calendar_availability");
+  });
+});
+
+describe("Calendar.listCalendars", () => {
+  test("lists mailbox calendars and subscribed calendars", async () => {
+    const list: CalendarList = {
+      data: [
+        {
+          object: "calendar",
+          id: "b",
+          kind: "mailbox",
+          mailbox: ADDRESS,
+          name: "Calendar",
+          color: null,
+          is_default: true,
+          read_only: false,
+        },
+        {
+          object: "calendar",
+          id: "xcal_0000000000000000000000aa",
+          kind: "subscription",
+          mailbox: ADDRESS,
+          name: "Family",
+          color: "teal",
+          is_default: false,
+          read_only: true,
+          blocks_time: true,
+          shows_titles: false,
+          status: "active",
+          events_ready: true,
+          last_synced_at: "2026-12-01T10:00:00.000Z",
+          sync_failing: false,
+        },
+      ],
+    };
+    const client = createClient((input) => {
+      const url = new URL(String(input));
+      expect(url.pathname).toBe("/v1/calendar/calendars");
+      expect(url.searchParams.get("mailbox")).toBe(ADDRESS);
+      return Response.json(list);
+    });
+
+    const result = await client.calendar.listCalendars({ mailbox: ADDRESS });
+    const subscription = result.data.find((calendar) => calendar.kind === "subscription");
+    expect(subscription?.read_only).toBe(true);
+    expect(result.data).toHaveLength(2);
   });
 });

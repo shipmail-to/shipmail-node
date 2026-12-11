@@ -18,6 +18,7 @@ export class ScheduledMessages extends ApiResource {
       path: "/scheduled-messages",
       query: {
         include_held: params?.include_held,
+        include_cancelled: params?.include_cancelled,
         search: params?.search,
         limit: params?.limit,
       },

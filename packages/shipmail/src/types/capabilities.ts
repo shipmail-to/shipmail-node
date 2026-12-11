@@ -27,6 +27,35 @@ export type CapabilityAliases = {
   readonly limit: number | null;
 };
 
+/** A count the organization's plan caps. */
+export type CapabilityUsage = {
+  /** How many the organization has now. */
+  readonly used: number;
+  /** The most the plan allows, or null when unlimited. */
+  readonly limit: number | null;
+};
+
+/** A count the organization's plan caps over a period that resets. */
+export type CapabilityPeriodUsage = CapabilityUsage & {
+  /** When the count resets, as an ISO 8601 timestamp. */
+  readonly resets_at: string;
+};
+
+export type CapabilityLimits = {
+  /** Mailboxes the organization has now. */
+  readonly mailboxes: CapabilityUsage;
+  /** Messages sent this UTC calendar month. Resets at the start of the next one. */
+  readonly monthly_sends: CapabilityPeriodUsage;
+  /** Recipients sent to today. Resets at 00:00 UTC. */
+  readonly daily_recipients: CapabilityPeriodUsage & {
+    /**
+     * True while Shipmail throttles the organization's sending. `limit` is then already the
+     * throttled, halved limit.
+     */
+    readonly throttled: boolean;
+  };
+};
+
 export type CapabilitiesResponse = {
   readonly capability_version: string;
   readonly scopes: readonly string[];
@@ -34,4 +63,6 @@ export type CapabilitiesResponse = {
   readonly allowed_mcp_tools: readonly string[];
   readonly aliases: CapabilityAliases;
   readonly organization: CapabilityOrganization;
+  /** How much of the plan's mailbox, monthly send and daily recipient limits is used. */
+  readonly limits: CapabilityLimits;
 };

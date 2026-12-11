@@ -128,6 +128,7 @@ describe("shipmail CLI", () => {
     expect(stdout.text()).toContain("shipmail api <METHOD> <PATH>");
     expect(stdout.text()).toContain("shipmail automations create");
     expect(stdout.text()).toContain("shipmail calendar events list");
+    expect(stdout.text()).toContain("shipmail calendar calendars list");
     expect(stdout.text()).toContain("shipmail booking-pages create");
     expect(stdout.text()).toContain("shipmail booking-links create");
     expect(stdout.text()).toContain("shipmail members list");
@@ -141,6 +142,7 @@ describe("shipmail CLI", () => {
     expect(stdout.text()).toContain(
       "shipmail mailboxes import-restore <id> <import-id> --file-id impf_...",
     );
+    expect(stdout.text()).toContain("shipmail mailboxes import-stop-sync <id> <import-id>");
     expect(stdout.text()).toContain("[--search text]");
     expect(stdout.text()).toContain("--conferencing-provider zoom|google_meet|none");
     expect(stdout.text()).toContain("--styling-mode <styled|plain>");
@@ -174,6 +176,25 @@ describe("shipmail CLI", () => {
     expect(captured?.url.pathname).toBe("/api/v1/mailboxes/mbx_1/imports/imp_1/resume");
     expect(captured?.init?.method).toBe("POST");
     expect(JSON.parse(stdout.text())).toMatchObject({ id: "imp_1", status: "queued" });
+  });
+
+  test("stops fetching new mail for a mailbox import", async () => {
+    const stdout = createOutput();
+    let captured: CapturedRequest | undefined;
+
+    const code = await runCli(["mailboxes", "import-stop-sync", "mbx_1", "imp_1"], {
+      stdout: stdout.out,
+      env: { SHIPMAIL_API_KEY: "sm_live_test" },
+      fetch: stubFetch(async (input, init) => {
+        captured = { url: new URL(String(input)), init };
+        return jsonResponse({ object: "import", id: "imp_1", status: "completed" });
+      }),
+    });
+
+    expect(code).toBe(0);
+    expect(captured?.url.pathname).toBe("/api/v1/mailboxes/mbx_1/imports/imp_1/stop");
+    expect(captured?.init?.method).toBe("POST");
+    expect(JSON.parse(stdout.text())).toMatchObject({ id: "imp_1", status: "completed" });
   });
 
   test("restores a missing uploaded mailbox import source", async () => {
@@ -1253,6 +1274,36 @@ describe("shipmail CLI", () => {
 
     expect(code).toBe(1);
     expect(stderr.text()).toContain(`Invitation refused. (HTTP 422) code=${refusal}`);
+  });
+
+  test.each([
+    [429, "rate_limit_error", "sending_throttled"],
+    [403, "quota_exceeded", undefined],
+  ] as const)("prints the detail codes of a %i %s", async (status, type, topCode) => {
+    const stderr = createOutput();
+    const code = await runCli(["members", "invite", "sam@acme.com", "--role", "member"], {
+      stderr: stderr.out,
+      env: { SHIPMAIL_API_KEY: "sm_live_test" },
+      fetch: stubFetch(async () =>
+        jsonResponse(
+          {
+            error: {
+              type,
+              ...(topCode ? { code: topCode } : {}),
+              message: "Send refused.",
+              details: [
+                { field: "to", code: "daily_limit", message: "The daily send limit is reached." },
+              ],
+            },
+          },
+          { status },
+        ),
+      ),
+    });
+
+    expect(code).toBe(1);
+    expect(stderr.text()).toContain("  to: The daily send limit is reached. (daily_limit)");
+    if (topCode) expect(stderr.text()).toContain(`code=${topCode}`);
   });
 
   test.each(["approve", "reject"])("can %s an invitation claim", async (decision) => {
@@ -2414,7 +2465,16 @@ describe("shipmail CLI", () => {
 
     expect(
       await runCli(
-        ["scheduled-messages", "list", "--include-held", "--search", "invoice", "--limit", "20"],
+        [
+          "scheduled-messages",
+          "list",
+          "--include-held",
+          "--include-cancelled",
+          "--search",
+          "invoice",
+          "--limit",
+          "20",
+        ],
         { stdout: stdout.out, env, fetch },
       ),
     ).toBe(0);
@@ -2432,6 +2492,8 @@ describe("shipmail CLI", () => {
           "Attached",
           "--scheduled-at",
           "2026-08-02T08:00:00.000Z",
+          "--cancel-if-replied",
+          "false",
           "--staged-attachment-id",
           "sat_123",
         ],
@@ -2448,8 +2510,10 @@ describe("shipmail CLI", () => {
 
     expect(requests.map((request) => request.init?.method)).toEqual(["GET", "PATCH", "DELETE"]);
     expect(requests[0]?.url.searchParams.get("include_held")).toBe("true");
+    expect(requests[0]?.url.searchParams.get("include_cancelled")).toBe("true");
     expect(await readJsonBody(requests[1]?.init)).toMatchObject({
       staged_attachment_ids: ["sat_123"],
+      cancel_if_replied: false,
       subject: "Invoice",
     });
   });
@@ -3231,6 +3295,90 @@ describe("shipmail CLI", () => {
     ).toBe(0);
     expect(requests[1]?.url.searchParams.get("client_reference")).toBe("crm-123");
     expect(requests[1]?.url.searchParams.get("mailbox_id")).toBeNull();
+  });
+
+  test("passes reply cancellation on messages reply", async () => {
+    const scheduledAt = "2026-08-02T08:00:00.000Z";
+    let captured: CapturedRequest | undefined;
+    const code = await runCli(
+      [
+        "messages",
+        "reply",
+        "msg_123",
+        "--to",
+        "user@example.com",
+        "--text",
+        "Hello",
+        "--scheduled-at",
+        scheduledAt,
+        "--cancel-if-replied",
+      ],
+      {
+        stdout: createOutput().out,
+        env: { SHIPMAIL_API_KEY: "sm_test", SHIPMAIL_BASE_URL: "https://api.shipmail.to/v1" },
+        fetch: stubFetch(async (input, init) => {
+          captured = { url: new URL(String(input)), init };
+          return jsonResponse({ object: "message", id: "msg_scheduled" });
+        }),
+      },
+    );
+    expect(code).toBe(0);
+    expect(await readJsonBody(captured?.init)).toMatchObject({
+      scheduled_at: scheduledAt,
+      cancel_if_replied: true,
+    });
+  });
+
+  test("rejects reply cancellation on a new message before sending it", async () => {
+    const stderr = createOutput();
+    let requests = 0;
+    const fetch = stubFetch(() => {
+      requests += 1;
+      return jsonResponse({ id: "msg_new" });
+    });
+    const code = await runCli(
+      [
+        "messages",
+        "send",
+        "--mailbox-id",
+        "mbx_123",
+        "--to",
+        "user@example.com",
+        "--subject",
+        "Hello",
+        "--text",
+        "Hello",
+        "--scheduled-at",
+        "2026-08-02T08:00:00.000Z",
+        "--cancel-if-replied",
+      ],
+      { stderr: stderr.out, env: { SHIPMAIL_API_KEY: "sm_test" }, fetch },
+    );
+
+    expect(code).not.toBe(0);
+    expect(stderr.text()).toContain("Use --cancel-if-replied with messages reply.");
+    expect(requests).toBe(0);
+  });
+
+  test.each([true, false])("updates only reply cancellation with %s", async (cancelIfReplied) => {
+    const requests: CapturedRequest[] = [];
+    const code = await runCli(
+      ["scheduled-messages", "update", "msg_123", "--cancel-if-replied", String(cancelIfReplied)],
+      {
+        stdout: createOutput().out,
+        env: { SHIPMAIL_API_KEY: "sm_test", SHIPMAIL_BASE_URL: "https://api.shipmail.to/v1" },
+        fetch: stubFetch(async (input, init) => {
+          requests.push({ url: new URL(String(input)), init });
+          return jsonResponse({ object: "scheduled_message", id: "msg_123" });
+        }),
+      },
+    );
+
+    expect(code).toBe(0);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.init?.method).toBe("PATCH");
+    expect(requests[0]?.url.pathname).toBe("/v1/scheduled-messages/msg_123");
+    expect(await readJsonBody(requests[0]?.init)).toEqual({ cancel_if_replied: cancelIfReplied });
   });
 
   test("replies to a message with a client reference", async () => {
@@ -4668,6 +4816,21 @@ describe("shipmail CLI", () => {
     );
   });
 
+  test("duplicates a newsletter draft through POST", async () => {
+    const stdout = createOutput();
+    const code = await runCli(["newsletters", "duplicate", "nws_789"], {
+      stdout: stdout.out,
+      env: { SHIPMAIL_API_KEY: "sm_test", SHIPMAIL_BASE_URL: "https://api.shipmail.to/v1" },
+      fetch: stubFetch(async (input, init) => {
+        expect(new URL(String(input)).pathname).toBe("/v1/newsletters/nws_789/duplicate");
+        expect(init?.method).toBe("POST");
+        return jsonResponse({ object: "newsletter", id: "nws_copy", status: "draft" });
+      }),
+    });
+    expect(code).toBe(0);
+    expect(stdout.text()).toContain("nws_copy");
+  });
+
   test("updates newsletters through PATCH", async () => {
     const stdout = createOutput();
     let captured: CapturedRequest | undefined;
@@ -4953,6 +5116,30 @@ describe("shipmail CLI", () => {
         feed_entry_url_default: "https://example.com/blog",
       },
       { feed_entry_url_default: null },
+    ]);
+  });
+
+  test("sets and clears a newsletter's topics", async () => {
+    const requests: CapturedRequest[] = [];
+    const run = (args: readonly string[]) =>
+      runCli([...args], {
+        stdout: createOutput().out,
+        env: { SHIPMAIL_API_KEY: "sm_test", SHIPMAIL_BASE_URL: "https://api.shipmail.to/v1" },
+        fetch: stubFetch(async (input, init) => {
+          requests.push({ url: new URL(String(input)), init });
+          return jsonResponse({ object: "newsletter", id: "nws_789" });
+        }),
+      });
+
+    expect(
+      await run(["newsletters", "update", "nws_789", "--topics", "Databases, Observability"]),
+    ).toBe(0);
+    expect(await run(["newsletters", "update", "nws_789", "--clear-topics"])).toBe(0);
+    expect(await run(["newsletters", "update", "nws_789", "--topics", ""])).not.toBe(0);
+    expect(await run(["newsletters", "update", "nws_789", "--topics"])).not.toBe(0);
+    expect(await Promise.all(requests.map((request) => readJsonBody(request.init)))).toEqual([
+      { topics: ["Databases", "Observability"] },
+      { topics: [] },
     ]);
   });
 
@@ -5274,6 +5461,44 @@ describe("shipmail CLI", () => {
     expect(captured?.url.pathname).toBe("/api/v1/calendar/events");
     expect(captured?.url.searchParams.get("mailbox")).toBe("hello@example.com");
     expect(captured?.url.searchParams.get("from")).toBe("2026-08-01T00:00:00Z");
+  });
+
+  test("lists a mailbox's calendars", async () => {
+    const stdout = createOutput();
+    let captured: CapturedRequest | undefined;
+
+    const code = await runCli(["calendar", "calendars", "list", "--mailbox", "hello@example.com"], {
+      stdout: stdout.out,
+      env: { SHIPMAIL_API_KEY: "sm_live_test" },
+      fetch: stubFetch(async (input, init) => {
+        captured = { url: new URL(String(input)), init };
+        return jsonResponse({
+          data: [
+            {
+              object: "calendar",
+              id: "xcal_0000000000000000000000aa",
+              kind: "subscription",
+              mailbox: "hello@example.com",
+              name: "Family",
+              color: null,
+              is_default: false,
+              read_only: true,
+              blocks_time: true,
+              shows_titles: false,
+              status: "active",
+              events_ready: true,
+              last_synced_at: null,
+              sync_failing: false,
+            },
+          ],
+        });
+      }),
+    });
+
+    expect(code).toBe(0);
+    expect(captured?.url.pathname).toBe("/api/v1/calendar/calendars");
+    expect(captured?.url.searchParams.get("mailbox")).toBe("hello@example.com");
+    expect(stdout.text()).toContain("xcal_0000000000000000000000aa");
   });
 
   test("reads availability and joins days into a comma list", async () => {
@@ -6500,7 +6725,8 @@ describe("newsletter flows", () => {
         then: "stp_000000000004",
       },
       stp_000000000003: { kind: "exit" },
-      stp_000000000004: { kind: "wait", minutes: 60, from: "last_email", next: null },
+      stp_000000000004: { kind: "wait", minutes: 60, from: "last_email", next: "stp_000000000005" },
+      stp_000000000005: { kind: "set_field", key: "plan", value: null, next: null },
     },
   };
   const emails = { nws_1: "2026-11-25T10:00:00.000Z" };

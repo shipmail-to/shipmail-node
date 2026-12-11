@@ -36,6 +36,7 @@ export const API_KEY_SCOPES = [
   "messages:send",
   "newsletters:read",
   "newsletters:write",
+  "newsletters:draft",
   "threads:read",
   "webhooks:read",
   "webhooks:write",
@@ -92,6 +93,8 @@ export const API_KEY_SCOPE_DESCRIPTIONS: Readonly<Record<ApiKeyScope, string>> =
   "messages:send": "Send messages, replies, and approved reply drafts.",
   "newsletters:read": "List and retrieve newsletter drafts and campaigns.",
   "newsletters:write": "Create, update, test, schedule, cancel, and resume newsletters.",
+  "newsletters:draft":
+    "Create, update, and duplicate newsletter drafts, upload assets, run preflight, and send tests.",
   "threads:read": "List threads and retrieve thread messages.",
   "webhooks:read": "List webhooks, retrieve webhooks, and list deliveries.",
   "webhooks:write": "Create, update, delete, test, and rotate webhooks.",

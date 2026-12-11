@@ -338,6 +338,14 @@ export class Newsletters extends ApiResource {
     });
   }
 
+  duplicate(id: string, options?: MethodOptions): Promise<Newsletter> {
+    return this.client.request<Newsletter>({
+      method: "POST",
+      path: `${path(id)}/duplicate`,
+      methodOptions: options,
+    });
+  }
+
   preflight(id: string, options?: MethodOptions): Promise<NewsletterPreflight> {
     return this.client.request<NewsletterPreflight>({
       method: "POST",

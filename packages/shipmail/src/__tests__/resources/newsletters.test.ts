@@ -46,6 +46,7 @@ const mockNewsletter: Newsletter = {
   view_in_browser: true,
   feed_entry_url: null,
   styling_mode: "styled",
+  topics: [],
   track_engagement: false,
   add_utm_tags: false,
   opened_count: null,
@@ -320,6 +321,18 @@ describe("Newsletters", () => {
 
     const newsletter = await client.newsletters.update("nws_123", { add_utm_tags: true });
     expect(newsletter.add_utm_tags).toBe(true);
+  });
+
+  test("update sends PATCH /newsletters/:id with topics", async () => {
+    const client = createClient((input, init) => {
+      expect(init?.method).toBe("PATCH");
+      expect(new URL(String(input)).pathname).toBe("/v1/newsletters/nws_123");
+      expect(JSON.parse(init?.body as string)).toEqual({ topics: ["Databases"] });
+      return Response.json({ ...mockNewsletter, topics: ["Databases"] });
+    });
+
+    const newsletter = await client.newsletters.update("nws_123", { topics: ["Databases"] });
+    expect(newsletter.topics).toEqual(["Databases"]);
   });
 
   test("update sends PATCH /newsletters/:id with view_in_browser", async () => {
@@ -663,6 +676,15 @@ describe("Newsletters", () => {
       styling_mode: "plain",
     });
     expect(newsletter.subject).toBe("Updated");
+  });
+
+  test("duplicate sends POST /newsletters/:id/duplicate", async () => {
+    const client = createClient((input, init) => {
+      expect(init?.method).toBe("POST");
+      expect(new URL(String(input)).pathname).toBe("/v1/newsletters/nws_123/duplicate");
+      return Response.json({ ...mockNewsletter, id: "nws_copy" }, { status: 201 });
+    });
+    expect((await client.newsletters.duplicate("nws_123")).id).toBe("nws_copy");
   });
 
   test("preflight sends POST /newsletters/:id/preflight", async () => {

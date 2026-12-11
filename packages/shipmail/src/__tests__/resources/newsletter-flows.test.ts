@@ -58,7 +58,8 @@ test("newsletterFlows sends every operation with the documented method, path and
         then: "stp_000000000004",
       },
       stp_000000000003: { kind: "exit" },
-      stp_000000000004: { kind: "wait", minutes: 60, from: "last_email", next: null },
+      stp_000000000004: { kind: "wait", minutes: 60, from: "last_email", next: "stp_000000000005" },
+      stp_000000000005: { kind: "set_field", key: "plan", value: null, next: null },
     },
   };
   const create = { audience_id: "aud_1", name: "Welcome", template: "empty" } as const;

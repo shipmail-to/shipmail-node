@@ -154,6 +154,70 @@ describe("mapErrorFromResponse", () => {
     }
   });
 
+  test("a validation_error keeps the status the server sent", () => {
+    for (const status of [400, 402, 413, 415]) {
+      const err = mapErrorFromResponse(status, {
+        error: { type: "validation_error", message: "Refused" },
+      });
+      expect(err).toBeInstanceOf(ValidationError);
+      expect(err.status).toBe(status);
+    }
+    expect(new ValidationError("Refused").status).toBe(422);
+  });
+
+  test("a conflict keeps the status the server sent", () => {
+    const err = mapErrorFromResponse(422, {
+      error: {
+        type: "conflict",
+        message: "Idempotency key already used with a different request body.",
+      },
+    });
+    expect(err).toBeInstanceOf(ConflictError);
+    expect(err.status).toBe(422);
+    expect(new ConflictError("Exists").status).toBe(409);
+  });
+
+  test("every server error type keeps the top-level code", () => {
+    for (const [status, type] of [
+      [401, "authentication_error"],
+      [403, "quota_exceeded"],
+      [404, "not_found"],
+      [429, "rate_limit_error"],
+      [409, "conflict"],
+      [409, "reconciliation_required"],
+    ] as const) {
+      const err = mapErrorFromResponse(status, {
+        error: { type, message: "Refused", code: "sending_throttled" },
+      });
+      expect(err.code).toBe("sending_throttled");
+    }
+    const rate = mapErrorFromResponse(429, {
+      error: { type: "rate_limit_error", message: "Slow down", code: "sending_throttled" },
+    });
+    expect(rate).toBeInstanceOf(RateLimitError);
+    expect(rate.code).toBe("sending_throttled");
+  });
+
+  test("a rate_limit_error and a quota_exceeded keep their details", () => {
+    const details = [
+      { field: "to", code: "daily_recipient_limit", message: "Daily recipient limit reached." },
+    ];
+    const rate = mapErrorFromResponse(429, {
+      error: { type: "rate_limit_error", message: "Slow down", retry_after: 60, details },
+    });
+    expect(rate).toBeInstanceOf(RateLimitError);
+    if (rate instanceof RateLimitError) expect(rate.details).toEqual(details);
+
+    const quota = mapErrorFromResponse(403, {
+      error: { type: "quota_exceeded", message: "Limit reached", details },
+    });
+    expect(quota).toBeInstanceOf(QuotaExceededError);
+    if (quota instanceof QuotaExceededError) expect(quota.details).toEqual(details);
+
+    expect(new RateLimitError("Slow down").details).toBeUndefined();
+    expect(new QuotaExceededError("Limit reached").details).toBeUndefined();
+  });
+
   test("maps internal_error to InternalServerError", () => {
     const body: ApiErrorBody = {
       error: { type: "internal_error", message: "Something went wrong", request_id: "req_7" },

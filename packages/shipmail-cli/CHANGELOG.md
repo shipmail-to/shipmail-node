@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.14 (2026-12-11)
+
+
+### Features
+
+* **api:** expose subscribed calendars in the calendar API
+* **flows:** start a flow from one signup page with signup sources
+* **import:** keep fetching new mail from the old account
+* **newsletters, api:** delivery reasons in reports, flow field actions, cleanup for older audiences, member API keys
+* **newsletters:** show issue topics as Atom categories and set them through the API
+* **scheduled:** cancel a scheduled follow-up when the recipient replies first
+
 ## 0.6.13 (2026-12-02)
 
 

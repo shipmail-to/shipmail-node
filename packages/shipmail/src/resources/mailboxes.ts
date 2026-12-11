@@ -780,6 +780,14 @@ export class Mailboxes extends ApiResource {
     });
   }
 
+  stopImportSync(id: string, importId: string, options?: MethodOptions): Promise<MailboxImport> {
+    return this.client.request<MailboxImport>({
+      method: "POST",
+      path: `/mailboxes/${encodeURIComponent(id)}/imports/${encodeURIComponent(importId)}/stop`,
+      methodOptions: options,
+    });
+  }
+
   resumeImport(id: string, importId: string, options?: MethodOptions): Promise<MailboxImport> {
     return this.client.request<MailboxImport>({
       method: "POST",

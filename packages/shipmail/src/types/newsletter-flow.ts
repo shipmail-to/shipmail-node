@@ -26,7 +26,8 @@ export type NewsletterFlowHrefMatch = {
 };
 
 export type NewsletterFlowTrigger =
-  | { readonly kind: "subscribed" }
+  // source: only readers who sign up with this source start the flow. Absent or null: every signup.
+  | { readonly kind: "subscribed"; readonly source?: string | null | undefined }
   | { readonly kind: "api" }
   | {
       readonly kind: "link_clicked";
@@ -65,6 +66,14 @@ export type NewsletterFlowStep =
       readonly no: string | null;
       /** Where both paths continue once they run out. Defaults to null. */
       readonly then?: string | null | undefined;
+    }
+  | {
+      readonly kind: "set_field";
+      /** The key of a custom field in the flow's audience. */
+      readonly key: string;
+      /** A single-line value of up to 500 characters, or null to clear the field. */
+      readonly value: string | null;
+      readonly next: string | null;
     }
   /** Ends the run on its path. */
   | { readonly kind: "exit" };

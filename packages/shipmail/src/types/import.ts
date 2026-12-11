@@ -3,6 +3,8 @@ export const MAILBOX_IMPORT_STATUSES = [
   "running",
   "paused_throttle",
   "paused_quota",
+  "syncing",
+  "paused_auth",
   "completed",
   "failed",
   "cancelled",
@@ -120,6 +122,9 @@ export type MailboxImport = {
   readonly status_detail: string | null;
   readonly error: string | null;
   readonly resume_at: string | null;
+  // Shipmail checks the source for new mail every 15 minutes after the first import.
+  readonly keep_fetching: boolean;
+  readonly last_sync_at: string | null;
   readonly counts: MailboxImportCounts;
   readonly bytes: MailboxImportBytes;
   readonly created_at: string;
@@ -161,6 +166,8 @@ export type MailboxImportImapSource = {
   readonly password: string;
   readonly host?: string | undefined;
   readonly port?: number | undefined;
+  // Keep fetching new mail after the import, until stopImportSync.
+  readonly keep_fetching?: boolean | undefined;
 };
 
 export type MailboxImportFileSource = {

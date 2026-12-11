@@ -153,6 +153,8 @@ export type Subscriber = {
   readonly not_mailable_reasons: readonly NotMailableReason[];
   readonly merge_fields: MergeFields;
   readonly consent_source: string | null;
+  /** The reader's signup source, such as "checklist", or null. */
+  readonly signup_source: string | null;
   readonly created_at: string;
   readonly updated_at: string;
 };
@@ -209,6 +211,8 @@ export type AddSubscriberParams = {
   readonly merge_fields?: MergeFields | undefined;
   readonly consent_source?: string | null | undefined;
   readonly consent_ip?: string | null | undefined;
+  /** A signup source such as "checklist": starts the live flows triggered by this source. */
+  readonly signup_source?: string | null | undefined;
 };
 
 export type AddSubscribersBatchParams = {

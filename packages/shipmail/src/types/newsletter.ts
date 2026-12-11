@@ -128,6 +128,8 @@ export type Newsletter = {
   readonly view_in_browser: boolean;
   readonly feed_entry_url: string | null;
   readonly styling_mode: NewsletterStylingMode;
+  /** Listed as Atom categories in the audience's feed and as topics on its newsletter website. */
+  readonly topics: readonly string[];
   readonly track_engagement: boolean;
   readonly add_utm_tags: boolean;
   readonly opened_count: number | null;
@@ -334,6 +336,11 @@ export type CreateNewsletterParams = {
   readonly subject_test_percent?: number | null | undefined;
   /** From 1 to 72. Defaults to 4. */
   readonly subject_test_hours?: number | null | undefined;
+  /**
+   * Up to 5 topics of 1 to 40 characters. Each is an Atom category in the audience's feed. On
+   * update, `[]` removes them, and an update with only `topics` works in any status.
+   */
+  readonly topics?: readonly string[] | undefined;
 };
 
 export type UpdateNewsletterParams = Partial<CreateNewsletterParams>;

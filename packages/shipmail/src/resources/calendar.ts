@@ -6,10 +6,12 @@ import type {
   CalendarAvailabilityParams,
   CalendarEvent,
   CalendarEventMutationResult,
+  CalendarList,
   CreateCalendarEventParams,
   DeleteCalendarEventParams,
   GetCalendarEventParams,
   ListCalendarEventsParams,
+  ListCalendarsParams,
   UpdateCalendarEventParams,
 } from "../types/calendar.js";
 import type { MethodOptions, PaginatedResponse } from "../types/common.js";
@@ -98,6 +100,19 @@ export class Calendar extends ApiResource {
   constructor(client: ShipmailClient) {
     super(client);
     this.events = new CalendarEvents(client);
+  }
+
+  /**
+   * The mailbox's own calendars, then the calendars its owner subscribed to. Subscriptions are
+   * listed only when the key or connection acts for the mailbox owner.
+   */
+  listCalendars(params: ListCalendarsParams, options?: MethodOptions): Promise<CalendarList> {
+    return this.client.request<CalendarList>({
+      method: "GET",
+      path: "/calendar/calendars",
+      query: { mailbox: params.mailbox },
+      methodOptions: options,
+    });
   }
 
   availability(

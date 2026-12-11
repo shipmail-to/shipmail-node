@@ -74,11 +74,16 @@ function waitForRetry(delay: number, signal?: AbortSignal): Promise<void> {
 }
 
 function isApiErrorBody(value: unknown): value is ApiErrorBody {
-  if (typeof value !== "object" || value === null) return false;
-  const obj = value as Record<string, unknown>;
-  if (typeof obj["error"] !== "object" || obj["error"] === null) return false;
-  const error = obj["error"] as Record<string, unknown>;
-  return typeof error["type"] === "string" && typeof error["message"] === "string";
+  if (typeof value !== "object" || value === null || !("error" in value)) return false;
+  const error = value.error;
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "type" in error &&
+    typeof error.type === "string" &&
+    "message" in error &&
+    typeof error.message === "string"
+  );
 }
 
 function rawBodyToBlobPart(rawBody: ArrayBuffer | Uint8Array): BlobPart {

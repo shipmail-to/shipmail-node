@@ -37,12 +37,13 @@ function clientWith(
 }
 
 describe("ScheduledMessages", () => {
-  test("lists scheduled messages with held and search filters", async () => {
+  test("lists scheduled messages with held, cancelled and search filters", async () => {
     const client = clientWith((input, init) => {
       const url = new URL(String(input));
       expect(init?.method).toBe("GET");
       expect(url.pathname).toBe("/v1/scheduled-messages");
       expect(url.searchParams.get("include_held")).toBe("true");
+      expect(url.searchParams.get("include_cancelled")).toBe("true");
       expect(url.searchParams.get("search")).toBe("Christelle");
       expect(url.searchParams.get("limit")).toBe("25");
       return Response.json({
@@ -54,6 +55,7 @@ describe("ScheduledMessages", () => {
 
     const result = await client.scheduledMessages.list({
       include_held: true,
+      include_cancelled: true,
       search: "Christelle",
       limit: 25,
     });

@@ -52,6 +52,7 @@ export type Message = {
   readonly status: MessageStatus;
   readonly rule_disposition: MessageRuleDisposition | null;
   readonly scheduled_at: string | null;
+  readonly cancel_if_replied?: boolean | undefined;
   readonly created_at: string;
   readonly updated_at: string;
 };
@@ -190,6 +191,7 @@ type SendMessageCommonParams = {
   readonly source_rfc_message_id?: string | undefined;
   readonly headers?: readonly OutboundHeader[] | undefined;
   readonly scheduled_at?: string | undefined;
+  readonly cancel_if_replied?: boolean | undefined;
   readonly track_reply?: boolean | undefined;
   readonly add_signature?: boolean | undefined;
   readonly sandbox_outcome?: SandboxOutcome | undefined;
@@ -236,7 +238,9 @@ export type ScheduledMessage = {
   readonly scheduled_message_id: string;
   // `settling`: a send attempt may already have gone out and is being checked; the message cannot
   // be updated or cancelled until that resolves. Absent from servers older than this field.
-  readonly status?: "scheduled" | "settling" | undefined;
+  readonly status?: "scheduled" | "settling" | "cancelled" | undefined;
+  readonly cancel_if_replied?: boolean | undefined;
+  readonly cancel_reason?: "recipient_replied" | null | undefined;
   readonly kind: "scheduled" | "undo";
   readonly mailbox_id: string;
   readonly mailbox_address: string;
@@ -269,11 +273,17 @@ export type ScheduledMessageList = {
 
 export type ListScheduledMessagesParams = {
   readonly include_held?: boolean | undefined;
+  readonly include_cancelled?: boolean | undefined;
   readonly search?: string | undefined;
   readonly limit?: number | undefined;
 };
 
-export type UpdateScheduledMessageParams = {
+export type UpdateScheduledMessageParams =
+  | { readonly cancel_if_replied: boolean; readonly scheduled_at?: undefined }
+  | ReplaceScheduledMessageParams;
+
+type ReplaceScheduledMessageParams = {
+  readonly cancel_if_replied?: boolean | undefined;
   readonly to: readonly EmailRecipientInput[];
   readonly cc?: readonly EmailRecipientInput[] | undefined;
   readonly bcc?: readonly EmailRecipientInput[] | undefined;
@@ -357,6 +367,7 @@ export type ReplyToMessageParams = {
   readonly source_rfc_message_id?: string | undefined;
   readonly headers?: readonly OutboundHeader[] | undefined;
   readonly scheduled_at?: string | undefined;
+  readonly cancel_if_replied?: boolean | undefined;
   readonly track_reply?: boolean | undefined;
   readonly add_signature?: boolean | undefined;
   readonly sandbox_outcome?: SandboxOutcome | undefined;

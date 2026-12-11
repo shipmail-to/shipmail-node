@@ -21,6 +21,16 @@ describe("Capabilities", () => {
         default_timezone: "Europe/Lisbon",
         ai: { models_enabled: true, automatic_send_enabled: false },
       },
+      limits: {
+        mailboxes: { used: 2, limit: 5 },
+        monthly_sends: { used: 120, limit: 3000, resets_at: "2027-01-01T00:00:00.000Z" },
+        daily_recipients: {
+          used: 40,
+          limit: 250,
+          resets_at: "2026-12-08T00:00:00.000Z",
+          throttled: true,
+        },
+      },
     };
     const client = new ShipmailClient({
       apiKey: "sm_live_test",

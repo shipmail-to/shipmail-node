@@ -25,6 +25,8 @@ const mockImport: MailboxImport = {
   status_detail: null,
   error: null,
   resume_at: null,
+  keep_fetching: false,
+  last_sync_at: null,
   counts: {
     found: 100,
     imported: 40,
@@ -58,6 +60,7 @@ describe("mailbox imports resource", () => {
         provider: "gmail",
         email: "old@gmail.com",
         password: "app-password",
+        keep_fetching: true,
       },
       options: { range: "12m", include_spam: false },
     });
@@ -65,8 +68,9 @@ describe("mailbox imports resource", () => {
     expect(result.id).toBe("imp_123");
     expect(captured?.method).toBe("POST");
     expect(captured?.url).toBe("https://api.test.com/v1/mailboxes/mbx_123/imports");
-    const body = captured?.body as { source: { provider: string } };
+    const body = captured?.body as { source: { provider: string; keep_fetching: boolean } };
     expect(body.source.provider).toBe("gmail");
+    expect(body.source.keep_fetching).toBe(true);
   });
 
   test("listImports gets the imports list", async () => {
@@ -84,6 +88,21 @@ describe("mailbox imports resource", () => {
     const result = await client.mailboxes.listImports("mbx_123");
     expect(result.data.length).toBe(1);
     expect(url).toBe("https://api.test.com/v1/mailboxes/mbx_123/imports");
+  });
+
+  test("stopImportSync posts to the stop path", async () => {
+    let captured: { url: string; method: string } | null = null;
+    const client = createClient(async (input, init) => {
+      captured = { url: String(input), method: init?.method ?? "GET" };
+      return Response.json({ ...mockImport, status: "completed", keep_fetching: true });
+    });
+
+    const result = await client.mailboxes.stopImportSync("mbx_123", "imp_123");
+    expect(result.status).toBe("completed");
+    expect(captured).toEqual({
+      url: "https://api.test.com/v1/mailboxes/mbx_123/imports/imp_123/stop",
+      method: "POST",
+    });
   });
 
   test("getImport, cancelImport, resumeImport, restoreImport, and undoImport hit the import-scoped paths", async () => {

@@ -974,17 +974,17 @@ try {
 }
 ```
 
-| Error                 | When                                                             |
-| --------------------- | ---------------------------------------------------------------- |
-| `AuthenticationError` | 401. Bad or missing API key.                                     |
-| `AuthorizationError`  | 403. Key lacks permission for the resource, or `code` says why.  |
-| `ValidationError`     | 400 or 422. See `details` for per-field errors.                  |
-| `NotFoundError`       | 404.                                                             |
-| `ConflictError`       | 409. Resource already exists or state conflict.                  |
-| `RateLimitError`      | 429. Read `retryAfter` (seconds).                                |
-| `QuotaExceededError`  | 402. Plan or sending quota exceeded.                             |
-| `InternalServerError` | 5xx. Eligible requests retry up to `maxRetries`.                 |
-| `ConnectionError`     | Network error, timeout, or DNS failure. Eligible requests retry. |
+| Error                 | When                                                                        |
+| --------------------- | --------------------------------------------------------------------------- |
+| `AuthenticationError` | 401. Bad or missing API key.                                                |
+| `AuthorizationError`  | 403. Key lacks permission for the resource, or `code` says why.             |
+| `ValidationError`     | 400, 402, 413, 415 or 422 (`status`). See `details` for per-field errors.   |
+| `NotFoundError`       | 404.                                                                        |
+| `ConflictError`       | 409, or 422 for an idempotency key reused with a different body.            |
+| `RateLimitError`      | 429. Read `retryAfter` (seconds) and the `code` of each entry in `details`. |
+| `QuotaExceededError`  | Plan or sending quota exceeded. Read the `code` of each entry in `details`. |
+| `InternalServerError` | 5xx. Eligible requests retry up to `maxRetries`.                            |
+| `ConnectionError`     | Network error, timeout, or DNS failure. Eligible requests retry.            |
 
 ## Retries
 

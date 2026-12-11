@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.16 (2026-12-11)
+
+
+### Features
+
+* **billing:** sell newsletter send tiers alone or beside a mailbox plan
+
 ## 0.6.15 (2026-12-11)
 
 

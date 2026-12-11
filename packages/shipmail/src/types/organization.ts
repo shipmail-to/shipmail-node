@@ -22,7 +22,7 @@ export type OrganizationAccess = {
     /** IANA zone used when a request and the credential's user name none. */
     readonly default_timezone: string | null;
   };
-  readonly plan: "free" | "solo" | "pro" | "team" | "scale";
+  readonly plan: "free" | "solo" | "pro" | "team" | "scale" | "newsletter";
   /** Mailboxes can be created now, by the same rule mailbox creation applies. */
   readonly has_access: boolean;
   readonly trial: {

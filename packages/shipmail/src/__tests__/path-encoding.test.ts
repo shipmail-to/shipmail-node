@@ -181,6 +181,17 @@ describe("URL path encoding (defense-in-depth)", () => {
     expect(url.searchParams.get("name")).toBe("a b.pdf");
   });
 
+  test("mailboxes.readInboxAttachmentText keeps blob id in query", async () => {
+    const cap = captureUrl();
+    const client = createClient(cap.handler);
+    await client.mailboxes
+      .readInboxAttachmentText("a/b", { blob_id: "blob/../x?y=1" })
+      .catch(() => undefined);
+    const url = new URL(cap.url());
+    expect(url.pathname).toBe("/v1/mailboxes/a%2Fb/inbox/attachments/text");
+    expect(url.searchParams.get("blob_id")).toBe("blob/../x?y=1");
+  });
+
   test("mailboxes.updateInboxMessage encodes id and message id", async () => {
     const cap = captureUrl();
     const client = createClient(cap.handler);

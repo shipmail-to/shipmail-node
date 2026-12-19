@@ -114,6 +114,42 @@ describe("shipmail CLI", () => {
     expect(await readJsonBody(requests[1]?.init)).toEqual({ assigned_member_id: null });
   });
 
+  test("tracks a reply with thread-attention --track-reply", async () => {
+    const requests: CapturedRequest[] = [];
+    const fetch = stubFetch((input, init) => {
+      requests.push({ url: new URL(String(input)), init });
+      return jsonResponse({
+        object: "inbox_thread_attention",
+        attention_state: "waiting_on_them",
+        version: 4,
+      });
+    });
+    const env = { SHIPMAIL_API_KEY: "sm_test", SHIPMAIL_BASE_URL: "https://api.shipmail.to/v1" };
+
+    expect(
+      await runCli(
+        [
+          "inbox",
+          "thread-attention",
+          "mbx_123",
+          "thr_123",
+          "--track-reply",
+          "true",
+          "--follow-up-at",
+          "2027-01-15T09:00:00Z",
+          "--expected-version",
+          "3",
+        ],
+        { env, fetch, stdout: createOutput().out },
+      ),
+    ).toBe(0);
+    expect(await readJsonBody(requests[0]?.init)).toEqual({
+      track_reply: true,
+      follow_up_at: "2027-01-15T09:00:00Z",
+      expected_version: 3,
+    });
+  });
+
   test("prints help without requiring an API key", async () => {
     const stdout = createOutput();
     const stderr = createOutput();
@@ -632,6 +668,20 @@ describe("shipmail CLI", () => {
     expect(stderr.text()).toContain(
       "--reason must be one of: hard_bounce, complaint, manual, soft_bounce, unsubscribe.",
     );
+  });
+
+  test("checks one exact address", async () => {
+    let captured: CapturedRequest | undefined;
+    const code = await runCli(["suppressions", "list", "--email", "reader@example.com"], {
+      stdout: createOutput().out,
+      env: { SHIPMAIL_API_KEY: "sm_live_test" },
+      fetch: stubFetch(async (input, init) => {
+        captured = { url: new URL(String(input)), init };
+        return jsonResponse({ data: [], pagination: { next_cursor: null, has_more: false } });
+      }),
+    });
+    expect(code).toBe(0);
+    expect(captured?.url.searchParams.get("email")).toBe("reader@example.com");
   });
 
   test("lifts a newsletter opt-out with fresh consent", async () => {
@@ -4696,7 +4746,7 @@ describe("shipmail CLI", () => {
         "--subject",
         "What shipped in July",
         "--blocks",
-        '[{"type":"heading","level":1,"text":"July updates"},{"type":"paragraph","body":"Read the <a href=\\"https://example.com/launch\\">launch notes</a>."},{"type":"event","event_id":"nwsevt_abcdefghijklmnopqrstuvwx"}]',
+        '[{"type":"heading","level":1,"text":"July updates"},{"type":"paragraph","body":"Read the <a href=\\"https://example.com/launch\\">launch notes</a>."},{"type":"link_card","url":"https://example.com/launch"},{"type":"event","event_id":"nwsevt_abcdefghijklmnopqrstuvwx"},{"type":"poll","question":"Next topic?","answers":["API","Email"],"allow_comments":false}]',
         "--send-window-hours",
         "6",
         "--feed-entry-url",
@@ -4737,7 +4787,9 @@ describe("shipmail CLI", () => {
           type: "paragraph",
           body: 'Read the <a href="https://example.com/launch">launch notes</a>.',
         },
+        { type: "link_card", url: "https://example.com/launch" },
         { type: "event", event_id: "nwsevt_abcdefghijklmnopqrstuvwx" },
+        { type: "poll", question: "Next topic?", answers: ["API", "Email"], allow_comments: false },
       ],
       send_window_hours: 6,
       feed_entry_url: "https://example.com/",
@@ -4829,6 +4881,47 @@ describe("shipmail CLI", () => {
     });
     expect(code).toBe(0);
     expect(stdout.text()).toContain("nws_copy");
+  });
+
+  test("forwards product, gallery, table and table_of_contents blocks through --blocks", async () => {
+    const image = { image_url: "https://example.com/cup.jpg", alt: "Blue cup" };
+    const blocks = [
+      { type: "table_of_contents", title: null, depth: 3, numbered: false, linked: true },
+      {
+        type: "table",
+        headers: ["Item", "Price"],
+        rows: [
+          ["Cup", "$12"],
+          ["Plate", ""],
+        ],
+        caption: "Prices",
+        align: ["left", "right"],
+        row_headers: true,
+        mobile: "grid",
+        visibility: { channel: "email" },
+      },
+      { type: "product", ...image, name: "Cup", label: "Shop", url: "https://example.com/cup" },
+      {
+        type: "gallery",
+        images: [image, { image_url: "https://example.com/plate.jpg", alt: "Plate" }],
+        columns: 2,
+        mobile_columns: 1,
+      },
+    ];
+    let body: unknown;
+    const code = await runCli(
+      ["newsletters", "update", "nws_789", "--blocks", JSON.stringify(blocks)],
+      {
+        stdout: createOutput().out,
+        env: { SHIPMAIL_API_KEY: "sm_test", SHIPMAIL_BASE_URL: "https://api.shipmail.to/v1" },
+        fetch: stubFetch(async (_input, init) => {
+          body = await readJsonBody(init);
+          return jsonResponse({ object: "newsletter", id: "nws_789", status: "draft" });
+        }),
+      },
+    );
+    expect(code).toBe(0);
+    expect(body).toEqual({ blocks });
   });
 
   test("updates newsletters through PATCH", async () => {

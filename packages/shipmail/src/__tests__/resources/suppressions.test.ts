@@ -152,6 +152,27 @@ describe("Suppressions", () => {
       expect(items).toHaveLength(1);
     });
 
+    test("sends the exact-address filter, also when auto-paginating", async () => {
+      const seen: (string | null)[] = [];
+      const client = createClient((input) => {
+        seen.push(new URL(String(input)).searchParams.get("email"));
+        return Response.json({
+          data: [mockSuppression],
+          pagination: { next_cursor: null, has_more: false, limit: 25 },
+        });
+      });
+
+      await client.suppressions.list({ email: "user@example.com" });
+      const items: SuppressionEntry[] = [];
+      for await (const item of client.suppressions.listAutoPaginating({
+        email: "user@example.com",
+      })) {
+        items.push(item);
+      }
+      expect(items).toHaveLength(1);
+      expect(seen).toEqual(["user@example.com", "user@example.com"]);
+    });
+
     test("omits undefined params", async () => {
       const response: PaginatedResponse<Suppression> = {
         data: [],

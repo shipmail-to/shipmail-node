@@ -259,6 +259,8 @@ export const NEWSLETTER_RECIPIENT_REASONS = [
   "content_in_review",
   "email_removed",
   "condition_not_met",
+  "topic",
+  "frequency",
   "skipped_other",
   "bounced",
   "complained",
@@ -576,7 +578,12 @@ export type NewsletterBlock = NewsletterBlockContent & {
 };
 
 type NewsletterBlockContent =
-  | { readonly type: "heading"; readonly text: string; readonly level?: 1 | 2 | 3 | undefined }
+  | {
+      readonly type: "heading";
+      readonly cover?: "agentic" | "saas" | "playful" | "developer" | undefined;
+      readonly text: string;
+      readonly level?: 1 | 2 | 3 | undefined;
+    }
   | { readonly type: "paragraph"; readonly body: string }
   | {
       readonly type: "list";
@@ -604,6 +611,18 @@ type NewsletterBlockContent =
       readonly link_url?: string | null | undefined;
       readonly caption?: string | null | undefined;
       readonly caption_url?: string | null | undefined;
+      /** Display width as a whole percentage from 10 to 100. */
+      readonly width_percent?: number | undefined;
+      /** Editor metadata. The url field points at the cropped image. */
+      readonly crop?:
+        | {
+            readonly original_url: string;
+            readonly x: number;
+            readonly y: number;
+            readonly width: number;
+            readonly height: number;
+          }
+        | undefined;
     }
   | {
       readonly type: "video";
@@ -616,6 +635,80 @@ type NewsletterBlockContent =
       readonly ratio?: NewsletterColumnRatio | undefined;
       readonly left: NewsletterColumnContent;
       readonly right: NewsletterColumnContent;
+    }
+  | {
+      readonly type: "link_card";
+      /** Absolute HTTP or HTTPS URL. */
+      readonly url: string;
+      readonly title?: string | null | undefined;
+      readonly description?: string | null | undefined;
+      readonly image_url?: string | null | undefined;
+      readonly alt?: string | null | undefined;
+      /** Defaults to large. */
+      readonly layout?: "large" | "compact" | "text" | undefined;
+    }
+  | {
+      readonly type: "product";
+      readonly image_url: string;
+      /** 1–300 characters after trimming. */
+      readonly alt: string;
+      /** 1–100 characters after trimming. */
+      readonly name: string;
+      /** Button label, 1–60 characters after trimming. */
+      readonly label: string;
+      /** Absolute HTTPS URL without credentials. */
+      readonly url: string;
+      /** Up to 300 characters after trimming. */
+      readonly description?: string | null | undefined;
+      /** Display text including currency, up to 40 characters. */
+      readonly price?: string | null | undefined;
+      /** Requires price. Up to 40 characters. */
+      readonly original_price?: string | null | undefined;
+      /** Defaults to left. */
+      readonly image_position?: "left" | "above" | undefined;
+    }
+  | {
+      readonly type: "gallery";
+      /** 2–6 images, each with 1–300 characters of alt text. */
+      readonly images: readonly {
+        readonly image_url: string;
+        readonly alt: string;
+        /** Up to 120 characters after trimming. */
+        readonly caption?: string | null | undefined;
+        /** Absolute HTTPS URL without credentials. */
+        readonly url?: string | null | undefined;
+      }[];
+      /** Defaults to 3. */
+      readonly columns?: 2 | 3 | undefined;
+      /** Defaults to 1. */
+      readonly mobile_columns?: 1 | 2 | undefined;
+    }
+  | {
+      readonly type: "table";
+      /** 2–4 nonempty headers, up to 80 characters each after trimming. */
+      readonly headers: readonly string[];
+      /** 1–12 rows with one plain text cell per header. Each trimmed cell can have up to 300 characters. Each row needs a nonblank cell. */
+      readonly rows: readonly (readonly string[])[];
+      /** Up to 120 characters after trimming. */
+      readonly caption?: string | null | undefined;
+      /** One alignment per header. Defaults to left for all columns. */
+      readonly align?: readonly ("left" | "center" | "right")[] | undefined;
+      /** Defaults to true and requires a nonblank first cell in each row. */
+      readonly row_headers?: boolean | undefined;
+      /** Defaults to stack. */
+      readonly mobile?: "stack" | "grid" | undefined;
+    }
+  | {
+      /** Lists visible headings in document order from H1 through the selected depth. */
+      readonly type: "table_of_contents";
+      /** Up to 80 characters after trimming. Empty or null hides the title. */
+      readonly title?: string | null | undefined;
+      /** Defaults to 2. */
+      readonly depth?: 2 | 3 | undefined;
+      /** Defaults to true. */
+      readonly numbered?: boolean | undefined;
+      /** Defaults to true. */
+      readonly linked?: boolean | undefined;
     }
   | {
       readonly type: "link_list";
@@ -631,4 +724,16 @@ type NewsletterBlockContent =
   | { readonly type: "spacer"; readonly height?: number | undefined }
   | { readonly type: "code"; readonly code: string }
   | { readonly type: "event"; readonly event_id: string }
+  | {
+      /** Each recipient can confirm one answer and change it later. Poll text cannot contain merge tags. */
+      readonly type: "poll";
+      /** 1–160 characters after trimming. */
+      readonly question: string;
+      /** 2–6 answers of 1–80 characters each, distinct after trimming and ignoring case. */
+      readonly answers: readonly string[];
+      /** Defaults to true. */
+      readonly allow_comments?: boolean | undefined;
+      /** Defaults to true. */
+      readonly show_results?: boolean | undefined;
+    }
   | { readonly type: "custom_html"; readonly html: string };

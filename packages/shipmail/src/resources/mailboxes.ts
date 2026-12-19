@@ -25,6 +25,7 @@ import type {
   CreateMailboxForwardingParams,
   CreateMailboxParams,
   DownloadInboxAttachmentParams,
+  InboxAttachmentText,
   InboxDraft,
   InboxMessageAction,
   InboxMessages,
@@ -52,6 +53,7 @@ import type {
   MailboxIdentities,
   MailboxRules,
   MoveInboxMessageParams,
+  ReadInboxAttachmentTextParams,
   ReleaseInboxMessageSecurityParams,
   ResetMailboxPasswordParams,
   UpdateAutoReplyParams,
@@ -584,6 +586,20 @@ export class Mailboxes extends ApiResource {
         message_id: params.message_id,
         name: params.name,
       },
+      methodOptions: options,
+    });
+  }
+
+  /** Read text from a PDF, DOCX, XLSX, PPTX or UTF-8 text file up to 10 MB. */
+  readInboxAttachmentText(
+    id: string,
+    params: ReadInboxAttachmentTextParams,
+    options?: MethodOptions,
+  ): Promise<InboxAttachmentText> {
+    return this.client.request<InboxAttachmentText>({
+      method: "GET",
+      path: `/mailboxes/${encodeURIComponent(id)}/inbox/attachments/text`,
+      query: { blob_id: params.blob_id, message_id: params.message_id },
       methodOptions: options,
     });
   }

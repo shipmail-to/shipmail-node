@@ -55,42 +55,41 @@ pnpm add shipmail
 
 ## Quick start
 
+Set `SHIPMAIL_API_KEY` to a [test key](https://shipmail.to/docs/api/sandbox#create-a-test-key) with the `messages:send` scope. Replace `mbx_123` with your [mailbox ID](https://shipmail.to/docs/api/mailboxes#find-a-mailbox-id). The sandbox simulates delivery.
+
 ```ts
-import { ShipmailClient } from "shipmail";
+import { ShipmailClient, isHeldMessage } from "shipmail";
 
-const shipmail = new ShipmailClient({ apiKey: process.env.SHIPMAIL_API_KEY! });
+const apiKey = process.env.SHIPMAIL_API_KEY;
+if (!apiKey?.startsWith("sm_test_")) throw new Error("Set SHIPMAIL_API_KEY to a test key");
 
-const message = await shipmail.messages.send({
-  mailbox_id: "mbx_...",
-  to: [{ address: "user@example.com", name: "User" }],
-  subject: "Hello",
-  text: "Hi there",
-  html: "<p>Hi there</p>",
-  client_reference: "crm-123",
-  metadata: { campaign: "onboarding" },
-  source_rfc_message_id: "<crm-123@example.com>",
+const shipmail = new ShipmailClient(apiKey);
+const result = await shipmail.messages.send({
+  mailbox_id: "mbx_123",
+  to: ["recipient@example.com"],
+  subject: "Hello from Shipmail",
+  text: "It works.",
 });
 
-const sameMessage = await shipmail.messages.list({ client_reference: "crm-123" });
+if (isHeldMessage(result)) console.log("Held for review", result.draft_id);
+else console.log("Sandbox message", result.id);
 ```
 
-The SDK does not auto-read environment variables. Pass the key explicitly.
-
-You can also pass a key string directly:
-
-```ts
-const shipmail = new ShipmailClient("sm_live_...");
-```
+For live requests, use the [configuration example](#configuration) with a live key that has the required scopes.
 
 ## Configuration
 
 ```ts
+import { ShipmailClient } from "shipmail";
+
+const apiKey = process.env.SHIPMAIL_API_KEY;
+if (!apiKey) throw new Error("Set SHIPMAIL_API_KEY");
+
 const shipmail = new ShipmailClient({
-  apiKey: process.env.SHIPMAIL_API_KEY!,
+  apiKey,
   baseUrl: "https://shipmail.to/api/v1",
   maxRetries: 2,
   timeout: 30_000,
-  fetch: customFetch,
   defaultHeaders: { "x-app-name": "my-app" },
 });
 ```
@@ -163,7 +162,7 @@ const forwardingList = await shipmail.mailboxes.listForwarding("mbx_...");
 await shipmail.mailboxes.deleteForwarding("mbx_...", forwarding.id);
 const appPassword = await shipmail.mailboxes.createAppPassword("mbx_...", {
   name: "Desktop mail",
-  expires_at: "2026-10-01T00:00:00Z",
+  expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
 });
 const appPasswords = await shipmail.mailboxes.listAppPasswords("mbx_...");
 await shipmail.mailboxes.revokeAppPassword("mbx_...", appPassword.id);
@@ -285,8 +284,12 @@ await shipmail.messages.send({
   subject: "Hello",
   text: "Hi there",
   html: "<p>Hi there</p>",
+  client_reference: "crm-123",
+  metadata: { campaign: "onboarding" },
+  source_rfc_message_id: "<crm-123@example.com>",
 });
 
+const sameMessage = await shipmail.messages.list({ client_reference: "crm-123" });
 await shipmail.messages.list({ mailbox_id: "mbx_...", limit: 25 });
 const analytics = await shipmail.messages.listAnalytics({
   updated_after: "2026-07-01T00:00:00.000Z",
@@ -322,7 +325,7 @@ if (isHeldMessage(result)) {
 ```
 
 Every other path that would email an outside address for such a key, including a send with
-`scheduled_at` or custom `headers`, throws an `AuthorizationError` with
+`scheduled_at`, `verification_code` or `headers`, throws an `AuthorizationError` with
 `code: "external_send_requires_review"`.
 
 ## Templates
@@ -653,6 +656,9 @@ await shipmail.suppressions.create({ email: "user@example.com", scope: "marketin
 await shipmail.suppressions.list({ limit: 25 });
 await shipmail.suppressions.list({ scope: "marketing" }); // newsletter complaints only
 await shipmail.suppressions.list({ reason: "unsubscribe" }); // newsletter opt-outs only
+// One exact address. A key limited to some mailboxes, domains or audiences must pass it, and
+// cannot remove suppressions.
+await shipmail.suppressions.list({ email: "user@example.com" });
 await shipmail.suppressions.remove("user@example.com");
 // Up to 500 at once: one result per address (removed, not_found, skipped_consent_opt_out, failed).
 await shipmail.suppressions.removeBatch({ emails: ["a@example.com", "b@example.com"] });

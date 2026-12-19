@@ -24,7 +24,8 @@ export class Suppressions extends ApiResource {
     });
   }
 
-  // Lists suppressions and newsletter opt-outs together, newest first.
+  // Lists suppressions and newsletter opt-outs together, newest first. `email` checks one exact
+  // address; a key limited to some mailboxes, domains or audiences can only list with it.
   list(
     params?: ListSuppressionsParams,
     options?: MethodOptions,
@@ -37,6 +38,7 @@ export class Suppressions extends ApiResource {
         limit: params?.limit,
         scope: params?.scope,
         reason: params?.reason,
+        email: params?.email,
       },
       methodOptions: options,
     });
@@ -47,6 +49,7 @@ export class Suppressions extends ApiResource {
       limit: params?.limit,
       scope: params?.scope,
       reason: params?.reason,
+      email: params?.email,
     });
   }
 

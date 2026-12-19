@@ -190,6 +190,8 @@ type SendMessageCommonParams = {
   readonly metadata?: MessageMetadata | undefined;
   readonly source_rfc_message_id?: string | undefined;
   readonly headers?: readonly OutboundHeader[] | undefined;
+  /** Adds OTP-Token and derives missing text from HTML. Include the same code in each body. */
+  readonly verification_code?: { readonly code: string; readonly origin: string } | undefined;
   readonly scheduled_at?: string | undefined;
   readonly cancel_if_replied?: boolean | undefined;
   readonly track_reply?: boolean | undefined;

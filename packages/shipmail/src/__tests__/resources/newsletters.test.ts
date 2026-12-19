@@ -6,6 +6,7 @@ import type {
   Newsletter,
   NewsletterAsset,
   NewsletterAssetListResponse,
+  NewsletterBlock,
   NewsletterDomain,
   NewsletterPreflight,
   NewsletterPreview,
@@ -161,6 +162,14 @@ const mockNewsletterAsset: NewsletterAsset = {
 
 describe("Newsletters", () => {
   test("create sends POST /newsletters with blocks", async () => {
+    const poll = {
+      type: "poll",
+      question: "What should we cover next?",
+      answers: ["Team inboxes", "The API"],
+      allow_comments: false,
+      show_results: true,
+      visibility: { channel: "email" },
+    } as const;
     const client = createClient((input, init) => {
       expect(init?.method).toBe("POST");
       expect(new URL(String(input)).pathname).toBe("/v1/newsletters");
@@ -196,6 +205,7 @@ describe("Newsletters", () => {
             },
             right: { title: "For agents" },
           },
+          poll,
         ],
       });
       return Response.json(mockNewsletter);
@@ -233,6 +243,7 @@ describe("Newsletters", () => {
           },
           right: { title: "For agents" },
         },
+        poll,
       ],
     });
     expect(newsletter.id).toBe("nws_123");
@@ -288,6 +299,51 @@ describe("Newsletters", () => {
       entries: [{ title: "Media library", body: "Reuse uploads." }],
     });
     expect(newsletter.id).toBe("nws_123");
+  });
+
+  test("update round-trips product, gallery, table and table_of_contents blocks", async () => {
+    const image = { image_url: "https://example.com/cup.jpg", alt: "Blue cup" };
+    const blocks = [
+      { type: "table_of_contents", title: null, depth: 3, numbered: false, linked: true },
+      {
+        type: "table",
+        headers: ["Item", "Price"],
+        rows: [
+          ["Cup", "$12"],
+          ["Plate", ""],
+        ],
+        caption: "Prices",
+        align: ["left", "right"],
+        row_headers: true,
+        mobile: "grid",
+        visibility: { channel: "email" },
+      },
+      {
+        type: "product",
+        ...image,
+        name: "Stoneware cup",
+        label: "Shop",
+        url: "https://example.com/cup",
+        price: "$12",
+        original_price: "$15",
+        image_position: "above",
+        visibility: { channel: "email" },
+      },
+      {
+        type: "gallery",
+        images: [
+          image,
+          { image_url: "https://example.com/plate.jpg", alt: "Plate", caption: null },
+        ],
+        columns: 3,
+        mobile_columns: 2,
+      },
+    ] as const satisfies readonly NewsletterBlock[];
+    const client = createClient((_input, init) => {
+      expect(JSON.parse(init?.body as string)).toEqual({ blocks });
+      return Response.json({ ...mockNewsletter, blocks });
+    });
+    expect((await client.newsletters.update("nws_123", { blocks })).blocks).toEqual(blocks);
   });
 
   test("update sends PATCH /newsletters/:id with track_engagement", async () => {

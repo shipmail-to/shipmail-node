@@ -51,6 +51,8 @@ export type SuppressionEntry = Suppression | NewsletterOptOutSuppression;
 export type ListSuppressionsParams = PaginationParams & {
   readonly scope?: SuppressionScope | undefined;
   readonly reason?: SuppressionListReason | undefined;
+  // One exact address. A key limited to some mailboxes, domains or audiences must pass it.
+  readonly email?: string | undefined;
 };
 
 export type CreateSuppressionParams = {

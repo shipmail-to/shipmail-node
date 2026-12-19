@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.17 (2026-12-19)
+
+
+### Features
+
+* **api:** let senders mark verification codes in email
+* **api:** support retroactive track_reply on thread PATCH and rename FR Snoozed to Reportés
+
+
+### Bug Fixes
+
+* **security:** close the gaps found by the security assessment
+
 ## 0.6.16 (2026-12-11)
 
 

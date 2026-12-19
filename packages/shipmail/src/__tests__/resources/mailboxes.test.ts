@@ -958,6 +958,38 @@ describe("Mailboxes", () => {
       expect(result.assigned_member_id).toBe("mem_123");
     });
 
+    test("tracks a reply retroactively with expected_version and follow_up_at", async () => {
+      const client = createClient((input, init) => {
+        expect(init?.method).toBe("PATCH");
+        expect(new URL(String(input)).pathname).toBe("/v1/mailboxes/mbx_123/inbox/threads/thr_123");
+        expect(JSON.parse(String(init?.body))).toEqual({
+          track_reply: true,
+          follow_up_at: "2027-01-15T09:00:00Z",
+          expected_version: 3,
+        });
+        return Response.json({
+          object: "inbox_thread_attention",
+          id: "thd_123",
+          thread_id: "thr_123",
+          conversation_id: "thd_123",
+          attention_state: "waiting_on_them",
+          version: 4,
+          attention_since: "2026-12-16T10:00:00.000Z",
+          done_at: null,
+          follow_up_at: "2027-01-15T09:00:00.000Z",
+          assigned_member_id: null,
+        });
+      });
+
+      const result = await client.mailboxes.updateInboxThreadAttention("mbx_123", "thr_123", {
+        track_reply: true,
+        follow_up_at: "2027-01-15T09:00:00Z",
+        expected_version: 3,
+      });
+      expect(result.attention_state).toBe("waiting_on_them");
+      expect(result.version).toBe(4);
+    });
+
     test("updates state and uses a versioned draft before sending", async () => {
       const requests: string[] = [];
       const client = createClient((input, init) => {
@@ -1362,6 +1394,32 @@ describe("Mailboxes", () => {
         name: "invoice.pdf",
       });
       expect([...result]).toEqual([1, 2, 3]);
+    });
+
+    test("reads the text of an inbox attachment", async () => {
+      const attachmentText = {
+        object: "inbox_attachment_text" as const,
+        mailbox_id: "mbx_123",
+        message_id: "eml_123",
+        blob_id: "blob/123",
+        format: "pdf" as const,
+        text: "Invoice 2026-114",
+        truncated: false,
+      };
+      const client = createClient((input, init) => {
+        const url = new URL(String(input));
+        expect(init?.method).toBe("GET");
+        expect(url.pathname).toBe("/v1/mailboxes/mbx_123/inbox/attachments/text");
+        expect(url.searchParams.get("blob_id")).toBe("blob/123");
+        expect(url.searchParams.get("message_id")).toBe("eml_123");
+        return Response.json(attachmentText);
+      });
+
+      const result = await client.mailboxes.readInboxAttachmentText("mbx_123", {
+        blob_id: "blob/123",
+        message_id: "eml_123",
+      });
+      expect(result).toEqual(attachmentText);
     });
 
     test("downloads a stored message as raw bytes", async () => {

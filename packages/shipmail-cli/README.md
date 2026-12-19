@@ -157,6 +157,8 @@ shipmail inbox compose-draft 550e8400-e29b-41d4-a716-446655440000 --to user@exam
 # Correct that draft; its id and review_url stay the same, and this never sends
 shipmail inbox update-compose-draft 550e8400-e29b-41d4-a716-446655440000 eml_123 --text "Corrected draft"
 shipmail inbox thread-attention 550e8400-e29b-41d4-a716-446655440000 thr_123 --done true --expected-version 8
+# Track a reply retroactively (moves to waiting_on_them; combine with --follow-up-at to set a nudge date)
+shipmail inbox thread-attention 550e8400-e29b-41d4-a716-446655440000 thr_123 --track-reply true --expected-version 8
 # Assign the conversation to a teammate (a member ID from `shipmail members list`), or --assign-to null
 shipmail inbox thread-attention 550e8400-e29b-41d4-a716-446655440000 thr_123 --assign-to mem_123
 shipmail inbox reply-message 550e8400-e29b-41d4-a716-446655440000 eml_123 --to user@example.com --text "Thanks"
@@ -252,12 +254,16 @@ With `messages send --template`, the template supplies the subject and body, so 
 and `--template-version` pins a version instead of the published one. A send missing a required
 variable fails with HTTP 422 and prints each detail with its code, such as `missing_variable`.
 
+For sign-in emails, supply `--verification-code @code.json` on `messages send`. The file contains
+`{"code":"012345","origin":"https://app.example.com"}`. Include the code in each body.
+Shipmail adds OTP-Token and creates plain text from HTML when you omit `--text`.
+
 An API key can hold email to outside addresses for review. With such a key, `messages send` and
 `messages reply` to anyone outside your organization's domains send nothing: the email is saved as
 a draft in the sending mailbox, a person sends it from Shipmail, and the command prints
 `Held for review: saved as draft <id>. Outside recipients: ...` and exits 0. Add `--json` to print
 the raw `held_message` body instead. `--client-reference`, `--metadata` and `--track-reply true`
-are kept with the draft and applied when the person sends it; `--scheduled-at`, `--header` and
+are kept with the draft and applied when the person sends it; `--scheduled-at`, `--header`, `--verification-code` and
 transactional senders are refused.
 
 `messages send-batch --messages <JSON|@file>` takes a JSON array of 1 to 50 `messages send`
@@ -306,7 +312,7 @@ Use repeatable `--header "Name: value"` flags for request headers. Use `--output
 - `transactional-domains list|create|get|verify|delete`
 - `transactional-senders list|create|get|update`
 - `smtp-credentials list|create|revoke`
-- `suppressions add|list|remove|remove-batch|resubscribe` (`remove-batch <email...>` removes up to 500 at once; `resubscribe <email> --consent-source text` lifts a newsletter opt-out)
+- `suppressions add|list|remove|remove-batch|resubscribe` (`list --email person@example.com` checks one address, which a key limited to some mailboxes, domains or audiences needs; `remove-batch <email...>` removes up to 500 at once; `resubscribe <email> --consent-source text` lifts a newsletter opt-out)
 - `templates list|create|get|update|delete|publish|render|versions|version|restore` (`messages send --template` sends one)
 - `audiences list|create|get|update|delete`
 - `audiences feed get|update|rotate|revoke`

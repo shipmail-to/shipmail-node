@@ -98,6 +98,12 @@ import {
   type StoredLogin,
 } from "./credentials";
 import {
+  isJsonObject,
+  isMessageMetadata,
+  isSendMessageParams,
+  isVerificationCode,
+} from "./message-input";
+import {
   login,
   LOGIN_TIMEOUT_MS,
   OAuthError,
@@ -147,12 +153,18 @@ const NEWSLETTER_BLOCK_TYPES: readonly string[] = [
   "image",
   "video",
   "columns",
+  "link_card",
+  "product",
+  "gallery",
+  "table",
+  "table_of_contents",
   "link_list",
   "quote",
   "divider",
   "spacer",
   "code",
   "event",
+  "poll",
   "custom_html",
 ] satisfies readonly NewsletterBlock["type"][];
 const WEBHOOK_EVENT_TYPE_SET = new Set<string>(WEBHOOK_EVENT_TYPES);
@@ -710,14 +722,6 @@ function writeBatchResult(out: Output, batch: MessageBatch, options: ParsedArgs[
   }
 }
 
-function isSendMessageParams(value: unknown): value is SendMessageParams {
-  return (
-    isJsonObject(value) &&
-    Array.isArray(value["to"]) &&
-    (typeof value["subject"] === "string" || isJsonObject(value["template"]))
-  );
-}
-
 async function readBatchMessages(value: string | undefined): Promise<SendMessageParams[]> {
   const parsed = await readJsonInput(value);
   if (!Array.isArray(parsed) || parsed.length === 0 || parsed.length > MAX_MESSAGE_BATCH_SIZE) {
@@ -753,10 +757,6 @@ async function readTextInput(value: string | undefined): Promise<string | undefi
   return value;
 }
 
-function isJsonObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function isNewsletterBlock(value: unknown): value is NewsletterBlock {
   return (
     isJsonObject(value) &&
@@ -776,19 +776,6 @@ function isAutomationDefinition(value: unknown): value is AutomationDefinition {
     (value["mode"] === "draft" || value["mode"] === "send") &&
     Array.isArray(value["scope"]["mailbox_ids"]) &&
     Array.isArray(value["scope"]["calendar_addresses"])
-  );
-}
-
-function isMessageMetadata(value: unknown): value is NonNullable<SendMessageParams["metadata"]> {
-  return (
-    isJsonObject(value) &&
-    Object.values(value).every(
-      (item) =>
-        item === null ||
-        typeof item === "string" ||
-        typeof item === "number" ||
-        typeof item === "boolean",
-    )
   );
 }
 
@@ -1268,7 +1255,7 @@ Usage:
   shipmail inbox threads <mailbox-id> [--attention-state needs_reply[,follow_up_due]] [--unread [true|false]] [--after ISO] [--before ISO] [--limit 25] [--cursor cur]
   During an index rebuild, inbox list can report search_index_incomplete with --search, --from, --to, or --subject.
   shipmail inbox thread <mailbox-id> <thread-id>
-  shipmail inbox thread-attention <mailbox-id> <thread-id> (--done true | --follow-up-at ISO|null) --expected-version 3, or --assign-to mem_...|null alone
+  shipmail inbox thread-attention <mailbox-id> <thread-id> (--done true | --track-reply true | --follow-up-at ISO|null) --expected-version 3, or --assign-to mem_...|null alone
   shipmail inbox draft <mailbox-id> <thread-id> --expected-version 3 (--text "Hello" | --html "<p>Hello</p>") [--reply-mode reply_all] [--quote-history [true|false]] [--attach file ...] [--staged-attachment-id sat_...]  (answers in the conversation; --quote-history quotes the earlier message at send)
   shipmail inbox compose-draft <mailbox-id> --to user@example.com [--cc ...] [--bcc ...] [--subject "Hi"] (--text "Hello" | --html "<p>Hello</p>") [--attach file ...] [--staged-attachment-id sat_...] [--idempotency-key key]  (saves a new message to Drafts; never sends)
   shipmail inbox get-compose-draft <mailbox-id> <draft-id>
@@ -1283,7 +1270,7 @@ Usage:
   shipmail inbox reply-thread <mailbox-id> <thread-id> --to user@example.com [--attach <file> ...] [--staged-attachment-id <id> ...] [--cc ...] [--bcc ...] (--text "Hello" | --html "<p>Hello</p>") [--track-reply true|false] [--add-signature] [--archive]
   shipmail inbox update <mailbox-id> <message-id> [--read true] [--starred false]
   shipmail inbox move <mailbox-id> <message-id> (--target-role archive | --target-folder-id fld)
-  shipmail messages send (--mailbox-id mbx | --from 'Acme Support <hello@example.com>') --to user@example.com --subject "Hi" --text "Hello" [--attach file ...] [--scheduled-at ISO] [--track-reply true|false] [--add-signature] [--sandbox-outcome delivered|bounced|complained] [--client-reference crm-123] [--metadata JSON|@file] [--source-rfc-message-id '<crm-123@example.com>'] [--header 'X-CRM-ID: 123'] [--json]
+  shipmail messages send (--mailbox-id mbx | --from 'Acme Support <hello@example.com>') --to user@example.com --subject "Hi" --text "Hello" [--attach file ...] [--scheduled-at ISO] [--track-reply true|false] [--add-signature] [--sandbox-outcome delivered|bounced|complained] [--client-reference crm-123] [--metadata JSON|@file] [--verification-code JSON|@file] [--source-rfc-message-id '<crm-123@example.com>'] [--header 'X-CRM-ID: 123'] [--json]
   shipmail messages send (--mailbox-id mbx | --from hello@example.com) --to user@example.com --template tpl_... [--template-version 2] [--var name=Ada ...]
   shipmail messages send-batch --messages JSON|@batch.json [--idempotency-key key] [--json]  (a JSON array of up to 50 messages send bodies; prints one line per item)
   shipmail messages list (--mailbox-id mbx | --client-reference crm-123 | --batch-id msgb_...) [--limit 25] [--cursor cur]
@@ -1324,7 +1311,7 @@ Usage:
   shipmail smtp-credentials create --from notifications@notify.example.com --name "Supabase Auth"  (prints the password once)
   shipmail smtp-credentials revoke <smtp-credential-id>
   shipmail suppressions add <email> [--scope all|marketing]
-  shipmail suppressions list [--scope all|marketing|transactional|mailbox] [--reason hard_bounce|complaint|manual|soft_bounce|unsubscribe] [--limit 25] [--cursor cur]  (lists newsletter opt-outs too, with source newsletter_optout)
+  shipmail suppressions list [--scope all|marketing|transactional|mailbox] [--reason hard_bounce|complaint|manual|soft_bounce|unsubscribe] [--email person@example.com] [--limit 25] [--cursor cur]  (lists newsletter opt-outs too, with source newsletter_optout; a key limited to some mailboxes, domains or audiences needs --email)
   shipmail suppressions remove <email>  (never removes a newsletter opt-out: use suppressions resubscribe)
   shipmail suppressions remove-batch <email> [email...]  (up to 500; one result per address: removed, not_found, skipped_consent_opt_out or failed)
   shipmail suppressions resubscribe <email> --consent-source "Asked to rejoin by email"  (lifts a newsletter opt-out with fresh consent)
@@ -1356,7 +1343,7 @@ Usage:
   shipmail newsletters duplicate <id>
   shipmail newsletters update nws_789 --subject "Updated subject" [--blocks @blocks-v2.json | --markdown @issue.md] [--topics Databases,Observability | --clear-topics] [--feed-entry-url https://example.com/post] [--styling-mode styled|plain] [--track-engagement true|false] [--add-utm-tags true|false] [--view-in-browser true|false] [--subject-b "Second subject" | --clear-subject-b] [--subject-test-percent 1..25] [--subject-test-hours 1..72]
   shipmail newsletters preview <id> [--subscriber-id audmem_123] [--design JSON|@design.json]
-  shipmail newsletters recipients list <id> [--status pending|retrying|sending|sent|delivered|bounced|complained|failed|skipped|unsubscribed] [--reason opted_out|suppressed|never_email|undeliverable_domain|dormant|last_chance_waiting|no_longer_eligible|cancelled|content_in_review|email_removed|condition_not_met|skipped_other|bounced|complained|unsubscribed|send_failed] [--limit 25] [--cursor cur]
+  shipmail newsletters recipients list <id> [--status pending|retrying|sending|sent|delivered|bounced|complained|failed|skipped|unsubscribed] [--reason opted_out|suppressed|never_email|undeliverable_domain|dormant|last_chance_waiting|no_longer_eligible|cancelled|content_in_review|email_removed|condition_not_met|topic|frequency|skipped_other|bounced|complained|unsubscribed|send_failed] [--limit 25] [--cursor cur]
   shipmail newsletters recipients by-email <id> <email>
   shipmail newsletters preflight <id>
   shipmail newsletters test-send <id> --recipient-email owner@example.com
@@ -1522,8 +1509,9 @@ Held for review:
   in the sending mailbox and the command prints "Held for review: saved as draft <id>. Outside
   recipients: ..." (exit 0). A person sends the draft from Shipmail. --json prints the raw
   held_message body instead. --client-reference, --metadata and --track-reply true are kept with
-  the draft and applied when the person sends it. --scheduled-at, --header and transactional
-  senders are refused. messages send-batch prints "held for review, not sent" for each held item.
+  the draft and applied when the person sends it. --scheduled-at, --header, --verification-code
+  and transactional senders are refused. messages send-batch prints "held for review, not sent"
+  for each held item.
 
 Replies:
   --archive moves the conversation to Archive after the reply is sent. It requires messages:write.
@@ -1852,6 +1840,12 @@ async function sendMessageParams(options: ParsedArgs["options"]): Promise<SendMe
   const replyTo = getString(options, "reply-to");
   const headers = outboundMessageHeaders(options);
   const metadata = await messageMetadata(options);
+  const verificationCode = await readJsonInput(getString(options, "verification-code"));
+  if (verificationCode !== undefined && !isVerificationCode(verificationCode)) {
+    throw new CliUsageError(
+      "--verification-code needs a JSON object with code and origin strings, or @file.",
+    );
+  }
 
   if (!mailboxId && !from) throw new CliUsageError("Provide --mailbox-id or --from.");
   if (to.length === 0) throw new CliUsageError("Provide at least one --to recipient.");
@@ -1867,6 +1861,7 @@ async function sendMessageParams(options: ParsedArgs["options"]): Promise<SendMe
       ? { client_reference: getString(options, "client-reference") }
       : {}),
     ...(metadata ? { metadata } : {}),
+    ...(verificationCode ? { verification_code: verificationCode } : {}),
     ...(getString(options, "source-rfc-message-id")
       ? { source_rfc_message_id: getString(options, "source-rfc-message-id") }
       : {}),
@@ -2587,26 +2582,32 @@ async function runInbox(client: ShipmailClient, parsed: ParsedArgs, out: Output)
   }
   if (subcommand === "thread-attention") {
     const done = getBoolean(parsed.options, "done");
+    const trackReply = getBoolean(parsed.options, "track-reply");
     const followUpAt = getString(parsed.options, "follow-up-at");
     const assignTo = getString(parsed.options, "assign-to");
     const expectedVersion = getNumber(parsed.options, "expected-version");
-    const changesAttention = done !== undefined || followUpAt !== undefined;
+    const changesAttention =
+      done !== undefined || trackReply !== undefined || followUpAt !== undefined;
     let params: UpdateInboxThreadAttentionParams;
     if (assignTo !== undefined) {
       if (changesAttention || expectedVersion !== undefined) {
         throw new CliUsageError(
-          "Use --assign-to alone, without --done, --follow-up-at or --expected-version.",
+          "Use --assign-to alone, without --done, --track-reply, --follow-up-at or --expected-version.",
         );
       }
       params = { assigned_member_id: assignTo === "null" ? null : assignTo };
     } else {
       if (!changesAttention || expectedVersion === undefined) {
         throw new CliUsageError(
-          "Provide --done or --follow-up-at with --expected-version, or --assign-to.",
+          "Provide --done, --track-reply or --follow-up-at with --expected-version, or --assign-to.",
         );
+      }
+      if (done === true && trackReply === true) {
+        throw new CliUsageError("Cannot combine --done true with --track-reply true.");
       }
       params = {
         ...(done === undefined ? {} : { done }),
+        ...(trackReply === undefined ? {} : { track_reply: trackReply }),
         ...(followUpAt === undefined
           ? {}
           : { follow_up_at: followUpAt === "null" ? null : followUpAt }),
@@ -3535,6 +3536,7 @@ async function runSuppressions(
         limit: getNumber(parsed.options, "limit"),
         scope: getEnum(parsed.options, "scope", SUPPRESSION_SCOPES),
         reason: getEnum(parsed.options, "reason", SUPPRESSION_LIST_REASONS),
+        email: getString(parsed.options, "email"),
       }),
     );
     return;

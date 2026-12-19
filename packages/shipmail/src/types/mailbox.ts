@@ -776,6 +776,8 @@ export type UpdateInboxReplyDraftParams = {
 export type UpdateInboxThreadAttentionParams =
   | {
       readonly done?: boolean | undefined;
+      /** Track whether you are waiting on a reply (`waiting_on_them`). Requires at least one outbound message in the thread. */
+      readonly track_reply?: boolean | undefined;
       readonly follow_up_at?: string | null | undefined;
       readonly expected_version: number;
       readonly assigned_member_id?: never;
@@ -784,6 +786,7 @@ export type UpdateInboxThreadAttentionParams =
       /** Assign the conversation to a member with access to the mailbox, or `null` to unassign. Sent alone, without a version. */
       readonly assigned_member_id: string | null;
       readonly done?: never;
+      readonly track_reply?: never;
       readonly follow_up_at?: never;
       readonly expected_version?: never;
     };
@@ -793,6 +796,27 @@ export type DownloadInboxAttachmentParams = {
   /** Required when API-agent security hold is enabled. */
   readonly message_id?: string | undefined;
   readonly name?: string | undefined;
+};
+
+export type ReadInboxAttachmentTextParams = {
+  readonly blob_id: string;
+  /** Required when API-agent security hold is on unless the key has messages:review. */
+  readonly message_id?: string | undefined;
+};
+
+export type InboxAttachmentTextFormat = "pdf" | "docx" | "xlsx" | "pptx" | "text";
+
+export type InboxAttachmentText = {
+  readonly object: "inbox_attachment_text";
+  readonly mailbox_id: string;
+  readonly message_id: string | null;
+  readonly blob_id: string;
+  /** Shipmail detects the format from the file contents. */
+  readonly format: InboxAttachmentTextFormat;
+  /** Up to 100,000 characters. Empty for an image-only PDF. */
+  readonly text: string;
+  /** True if Shipmail stopped at 100,000 characters or 2,000 PDF pages. */
+  readonly truncated: boolean;
 };
 
 export type ReleaseInboxMessageSecurityParams = {

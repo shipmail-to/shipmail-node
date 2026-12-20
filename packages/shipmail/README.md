@@ -17,6 +17,7 @@ Official TypeScript SDK for the [Shipmail](https://shipmail.to) API. Zero runtim
 - [Configuration](#configuration)
 - [Domains](#domains)
 - [Mailboxes](#mailboxes)
+- [Team files](#team-files)
 - [Messages](#messages)
 - [Templates](#templates)
 - [Transactional domains and senders](#transactional-domains-and-senders)
@@ -273,6 +274,31 @@ const newDraft = await shipmail.mailboxes.createInboxDraft(mailboxId, {
 // Correct it. Its id and review_url stay the same, and this never sends.
 await shipmail.mailboxes.updateInboxDraft(mailboxId, newDraft.id, { text: "Hi Jane, thanks." });
 ```
+
+## Team files
+
+Use `shipmail.files` for the Team space in Drive. My Drive stays private. The API key owner needs a seat. Keys restricted to specific mailboxes, domains or audiences cannot access Drive.
+
+With `files:read`, list the files and folders at the Team root. To list a folder instead, pass `{ folder_id: folderId }` to `listAutoPaginating`.
+
+```ts
+for await (const item of shipmail.files.listAutoPaginating()) {
+  console.log(item.id, item.kind, item.name);
+}
+```
+
+With `files:write`, upload a file to the Team root. To upload into a folder, include its ID as `parent_id`.
+
+```ts
+const file = await shipmail.files.upload({
+  name: "notes.txt",
+  content_type: "text/plain",
+  data: new TextEncoder().encode("Meeting notes"),
+});
+console.log(file.id);
+```
+
+See the [Files API](https://shipmail.to/docs/api/files) for downloads, moves, renames and upload limits.
 
 ## Messages
 

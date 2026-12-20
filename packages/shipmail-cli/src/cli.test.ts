@@ -1,9 +1,10 @@
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import * as fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 
 import designFixture from "./__fixtures__/newsletter-design.json";
 import { isMainModule, runCli } from "./cli.js";
@@ -7006,4 +7007,302 @@ test("bookings list forwards booking history filters", async () => {
     },
   );
   expect(code).toBe(0);
+});
+
+describe("shipmail files", () => {
+  const env = { SHIPMAIL_API_KEY: "sm_live_test", SHIPMAIL_BASE_URL: "https://api.shipmail.to/v1" };
+  const item = { object: "file_item", id: "dri_file0000001", name: "Plan.pdf", status: "ready" };
+
+  async function run(
+    args: readonly string[],
+    answer: (url: URL, init: RequestInit | undefined) => Response,
+  ): Promise<{ code: number; text: string; requests: CapturedRequest[] }> {
+    const stdout = createOutput();
+    const stderr = createOutput();
+    const requests: CapturedRequest[] = [];
+    const code = await runCli([...args], {
+      stdout: stdout.out,
+      stderr: stderr.out,
+      env,
+      fetch: stubFetch((input, init) => {
+        const url = new URL(String(input));
+        requests.push({ url, init });
+        return answer(url, init);
+      }),
+    });
+    return { code, text: stdout.text() + stderr.text(), requests };
+  }
+
+  test("lists, reads, creates, moves and trashes Team items", async () => {
+    const answer = (url: URL) =>
+      url.pathname === "/v1/files"
+        ? jsonResponse({ data: [], pagination: { next_cursor: null, has_more: false, limit: 5 } })
+        : jsonResponse(item);
+    const calls = [
+      ["files", "ls", "--folder", "dri_folder000001", "--limit", "5"],
+      ["files", "get", "dri_file0000001"],
+      ["files", "mkdir", "Q1", "--parent", "dri_folder000001"],
+      ["files", "mv", "dri_file0000001", "--parent", "root", "--name", "Q1.pdf"],
+      ["files", "rm", "dri_file0000001"],
+    ];
+    const sent: [string | undefined, string, unknown][] = [];
+    for (const args of calls) {
+      const result = await run(args, answer);
+      expect(result.code).toBe(0);
+      for (const { url, init } of result.requests) {
+        sent.push([
+          init?.method,
+          `${url.pathname}${url.search}`,
+          typeof init?.body === "string" ? JSON.parse(init.body) : null,
+        ]);
+      }
+    }
+    expect(sent).toEqual([
+      ["GET", "/v1/files?folder_id=dri_folder000001&limit=5", null],
+      ["GET", "/v1/files/dri_file0000001", null],
+      ["POST", "/v1/files/folders", { name: "Q1", parent_id: "dri_folder000001" }],
+      ["PATCH", "/v1/files/dri_file0000001", { name: "Q1.pdf", parent_id: null }],
+      ["DELETE", "/v1/files/dri_file0000001", null],
+    ]);
+  });
+
+  test("mv needs a name or a parent", async () => {
+    const result = await run(["files", "mv", "dri_file0000001"], () => jsonResponse(item));
+    expect(result.code).toBe(1);
+    expect(result.text).toContain("Pass --name, --parent, or both.");
+    expect(result.requests).toEqual([]);
+  });
+
+  test("reads a 2 GiB upload in bounded chunks and rejects larger files", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "shipmail-files-"));
+    const path = join(dir, "large.bin");
+    const file = await fsPromises.open(path, "w+");
+    const limit = 2 * 1024 ** 3;
+    const read = spyOn(Object.getPrototypeOf(file), "read").mockImplementation(
+      async (chunk: Uint8Array) => {
+        if (chunk.byteLength > 8 * 1024 ** 2) throw new Error("Unbounded read");
+        return { bytesRead: chunk.byteLength, buffer: chunk };
+      },
+    );
+    try {
+      await file.truncate(limit);
+      const result = await run(["files", "upload", path], () =>
+        jsonResponse({ error: "refused" }, { status: 403 }),
+      );
+      expect(JSON.parse(String(result.requests[0]?.init?.body)).size_bytes).toBe(limit);
+      expect(read.mock.calls.length).toBeGreaterThan(1);
+      await file.truncate(limit + 1);
+      const tooLarge = await run(["files", "upload", path], () => jsonResponse(item));
+      expect(tooLarge.requests).toEqual([]);
+      expect(tooLarge.text).toContain("2 GB");
+    } finally {
+      read.mockRestore();
+      await file.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("uploads a local file part by part", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "shipmail-files-"));
+    try {
+      const path = join(dir, "notes.txt");
+      writeFileSync(path, "hello");
+      const result = await run(["files", "upload", path, "--parent", "dri_folder000001"], (url) => {
+        if (url.hostname === "storage.test") return new Response(null, { status: 200 });
+        if (url.pathname === "/v1/files/uploads") {
+          return jsonResponse({
+            object: "file_upload",
+            id: "dri_upload000001",
+            item,
+            part_size_bytes: 33_554_432,
+            part_count: 1,
+            expires_at: "2026-12-07T16:00:00.000Z",
+          });
+        }
+        if (url.pathname.endsWith("/parts")) {
+          return jsonResponse({
+            object: "file_upload_part",
+            part_number: 1,
+            method: "PUT",
+            url: "https://storage.test/part/1",
+            size_bytes: 5,
+            headers: { "Content-MD5": "XUFAKrxLKna5cZ2REBfFkg==" },
+          });
+        }
+        return jsonResponse(item);
+      });
+      expect(result.code).toBe(0);
+      expect(await readJsonBody(result.requests[0]?.init)).toEqual({
+        name: "notes.txt",
+        size_bytes: 5,
+        content_type: "text/plain",
+        parent_id: "dri_folder000001",
+      });
+      expect(await readJsonBody(result.requests[1]?.init)).toEqual({
+        part_number: 1,
+        content_md5: "XUFAKrxLKna5cZ2REBfFkg==",
+      });
+      const put = result.requests[2];
+      expect(put?.url.href).toBe("https://storage.test/part/1");
+      expect(headersFrom(put?.init).get("authorization")).toBeNull();
+      expect(await new Response(put?.init?.body).text()).toBe("hello");
+      expect(result.requests[3]?.url.pathname).toBe("/v1/files/uploads/dri_upload000001/complete");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  async function inDirectory<T>(dir: string, work: () => Promise<T>): Promise<T> {
+    const previous = process.cwd();
+    process.chdir(dir);
+    try {
+      return await work();
+    } finally {
+      process.chdir(previous);
+    }
+  }
+
+  function downloadAnswer(url: URL): Response {
+    if (url.hostname === "storage.test") return new Response("new bytes");
+    if (url.pathname.endsWith("/download")) {
+      return jsonResponse({
+        object: "file_download",
+        url: "https://storage.test/object?sig=1",
+        expires_at: "2026-12-07T10:05:00.000Z",
+      });
+    }
+    return jsonResponse({ object: "file_item", id: "dri_file0000001", name: "Plan.pdf" });
+  }
+
+  test("a failed local write leaves no partial file and preserves an explicit destination", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "shipmail-files-"));
+    const output = join(dir, "existing.pdf");
+    writeFileSync(output, "old");
+    const write = spyOn(fsPromises, "writeFile").mockImplementation(async (path) => {
+      writeFileSync(String(path), "partial");
+      throw new Error("Disk full");
+    });
+    try {
+      for (const args of [[], ["--output", output]]) {
+        const result = await inDirectory(dir, () =>
+          run(["files", "download", "dri_file0000001", ...args], downloadAnswer),
+        );
+        expect(result.text).toContain("Disk full");
+        expect(readdirSync(dir)).toEqual(["existing.pdf"]);
+        expect(await Bun.file(output).text()).toBe("old");
+      }
+    } finally {
+      write.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("downloads under the file's name when no local file has it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "shipmail-files-"));
+    try {
+      const result = await inDirectory(dir, () =>
+        run(["files", "download", "dri_file0000001"], downloadAnswer),
+      );
+      expect(result.code).toBe(0);
+      expect(result.text).toBe("Plan.pdf\n");
+      expect(await Bun.file(join(dir, "Plan.pdf")).text()).toBe("new bytes");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("never replaces a local file of the same name without --output", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "shipmail-files-"));
+    try {
+      await Bun.write(join(dir, "Plan.pdf"), "local copy");
+      const result = await inDirectory(dir, () =>
+        run(["files", "download", "dri_file0000001"], downloadAnswer),
+      );
+      expect(result.code).not.toBe(0);
+      expect(result.text).toContain("Plan.pdf already exists. Pass --output <path>");
+      expect(await Bun.file(join(dir, "Plan.pdf")).text()).toBe("local copy");
+      expect(result.requests.some(({ url }) => url.hostname === "storage.test")).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("keeps a local file that appears while the download runs", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "shipmail-files-"));
+    try {
+      const result = await inDirectory(dir, () =>
+        run(["files", "download", "dri_file0000001"], (url) => {
+          if (url.hostname === "storage.test") writeFileSync(join(dir, "Plan.pdf"), "local copy");
+          return downloadAnswer(url);
+        }),
+      );
+      expect(result.code).not.toBe(0);
+      expect(result.text).toContain("Plan.pdf already exists. Pass --output <path>");
+      expect(readdirSync(dir)).toEqual(["Plan.pdf"]);
+      expect(await Bun.file(join(dir, "Plan.pdf")).text()).toBe("local copy");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("keeps a local file that appears before a download fails", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "shipmail-files-"));
+    try {
+      const result = await inDirectory(dir, () =>
+        run(["files", "download", "dri_file0000001"], (url) => {
+          if (url.hostname !== "storage.test") return downloadAnswer(url);
+          writeFileSync(join(dir, "Plan.pdf"), "local copy");
+          return new Response(null, { status: 403 });
+        }),
+      );
+      expect(result.code).not.toBe(0);
+      expect(readdirSync(dir)).toEqual(["Plan.pdf"]);
+      expect(await Bun.file(join(dir, "Plan.pdf")).text()).toBe("local copy");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("an explicit download never replaces a symbolic link or its target", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "shipmail-files-"));
+    try {
+      const target = join(dir, "target.pdf");
+      const output = join(dir, "link.pdf");
+      writeFileSync(target, "original");
+      symlinkSync(target, output);
+      const result = await run(
+        ["files", "download", "dri_file0000001", "--output", output],
+        downloadAnswer,
+      );
+      expect(result.code).not.toBe(0);
+      expect(await Bun.file(output).text()).toBe("original");
+      expect(await Bun.file(target).text()).toBe("original");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("downloads to --output without sending the key to storage", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "shipmail-files-"));
+    try {
+      const output = join(dir, "copy.pdf");
+      const result = await run(
+        ["files", "download", "dri_file0000001", "--output", output],
+        (url) =>
+          url.hostname === "storage.test"
+            ? new Response("pdf bytes")
+            : jsonResponse({
+                object: "file_download",
+                url: "https://storage.test/object?sig=1",
+                expires_at: "2026-12-07T10:05:00.000Z",
+              }),
+      );
+      expect(result.code).toBe(0);
+      expect(result.text).toBe(`${output}\n`);
+      expect(await Bun.file(output).text()).toBe("pdf bytes");
+      expect(headersFrom(result.requests[1]?.init).get("authorization")).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

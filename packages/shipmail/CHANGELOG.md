@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.18 (2026-12-20)
+
+
+### Features
+
+* **sdk:** include Team Files in the TypeScript SDK
+
 ## 0.6.17 (2026-12-19)
 
 

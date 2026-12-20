@@ -11,6 +11,7 @@ import { Customers } from "./resources/customers.js";
 import { Docs } from "./resources/docs.js";
 import { Domains } from "./resources/domains.js";
 import { EventQueues } from "./resources/event-queues.js";
+import { Files } from "./resources/files.js";
 import { Mailboxes } from "./resources/mailboxes.js";
 import { Members } from "./resources/members.js";
 import { Messages } from "./resources/messages.js";
@@ -107,6 +108,8 @@ export type RequestOptions = {
   readonly rawBody?: ArrayBuffer | Uint8Array | undefined;
   readonly contentType?: string | undefined;
   readonly methodOptions?: MethodOptions | undefined;
+  /** Drops an `Idempotency-Key` from the default headers and the method options. */
+  readonly omitIdempotencyKey?: boolean | undefined;
 };
 
 /**
@@ -117,6 +120,8 @@ export class ShipmailClient {
   private readonly baseUrl: string;
   private readonly maxRetries: number;
   private readonly timeout: number;
+  // The timeout the caller configured, or null for the default. Upload parts use only this one.
+  readonly configuredTimeout: number | null;
   private readonly fetchFn: typeof fetch;
   private readonly defaultHeaders: Record<string, string>;
 
@@ -132,6 +137,7 @@ export class ShipmailClient {
   readonly docs: Docs;
   readonly domains: Domains;
   readonly eventQueues: EventQueues;
+  readonly files: Files;
   readonly mailboxes: Mailboxes;
   readonly members: Members;
   readonly messages: Messages;
@@ -159,6 +165,7 @@ export class ShipmailClient {
       this.baseUrl = DEFAULT_BASE_URL;
       this.maxRetries = DEFAULT_MAX_RETRIES;
       this.timeout = DEFAULT_TIMEOUT;
+      this.configuredTimeout = null;
       this.fetchFn = globalThis.fetch;
       this.defaultHeaders = {};
     } else {
@@ -166,6 +173,7 @@ export class ShipmailClient {
       this.baseUrl = config.baseUrl ?? DEFAULT_BASE_URL;
       this.maxRetries = config.maxRetries ?? DEFAULT_MAX_RETRIES;
       this.timeout = config.timeout ?? DEFAULT_TIMEOUT;
+      this.configuredTimeout = config.timeout ?? null;
       this.fetchFn = config.fetch ?? globalThis.fetch;
       this.defaultHeaders = config.defaultHeaders ? { ...config.defaultHeaders } : {};
     }
@@ -186,6 +194,7 @@ export class ShipmailClient {
     this.docs = new Docs(this);
     this.domains = new Domains(this);
     this.eventQueues = new EventQueues(this);
+    this.files = new Files(this);
     this.mailboxes = new Mailboxes(this);
     this.members = new Members(this);
     this.messages = new Messages(this);
@@ -219,6 +228,96 @@ export class ShipmailClient {
     });
   }
 
+  /**
+   * Fetches a storage URL the API signed, such as a file download or an upload part. The API key is
+   * never sent to it. The idle timer resets when fetch reads an upload chunk or returns a download
+   * chunk. Progress inside a buffering fetch implementation is invisible. `undefined` uses the client's
+   * timeout and `null` sets no limit.
+   */
+  async fetchExternal(
+    url: string,
+    init: {
+      readonly method: string;
+      readonly headers?: Readonly<Record<string, string>> | undefined;
+      readonly body?: Uint8Array | undefined;
+      readonly signal?: AbortSignal | undefined;
+      readonly timeout?: number | null | undefined;
+    },
+  ): Promise<{ readonly ok: boolean; readonly status: number; readonly bytes: Uint8Array }> {
+    const callerSignal = init.signal;
+    const idleTimeout = init.timeout === undefined ? this.timeout : init.timeout;
+    const controller = new AbortController();
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    const abort = (reason: unknown): void => {
+      controller.abort(reason);
+      reader?.cancel(reason).catch(() => undefined);
+    };
+    const onCallerAbort = (): void => abort(callerSignal?.reason);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const restartTimer = (): void => {
+      if (idleTimeout === null) return;
+      clearTimeout(timer);
+      timer = setTimeout(
+        () => abort(new DOMException("The storage transfer timed out", "TimeoutError")),
+        idleTimeout,
+      );
+    };
+    callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
+    try {
+      callerSignal?.throwIfAborted();
+      restartTimer();
+      const headers = new Headers(init.headers);
+      const data = init.body;
+      const request: RequestInit & { duplex?: "half" } = {
+        method: init.method,
+        headers,
+        signal: controller.signal,
+      };
+      if (data !== undefined && idleTimeout !== null && data.byteLength > 0) {
+        headers.set("Content-Length", String(data.byteLength));
+        request.duplex = "half";
+        let offset = 0;
+        request.body = new ReadableStream<Uint8Array>({
+          pull(stream) {
+            controller.signal.throwIfAborted();
+            restartTimer();
+            const chunk = data.subarray(offset, offset + 64 * 1024);
+            offset += chunk.byteLength;
+            stream.enqueue(chunk);
+            if (offset === data.byteLength) stream.close();
+          },
+        });
+      } else if (data !== undefined) {
+        request.body = new Blob([rawBodyToBlobPart(data)]);
+      }
+      const response = await this.fetchFn(url, request);
+      controller.signal.throwIfAborted();
+      const chunks: Uint8Array[] = [];
+      let length = 0;
+      reader = response.body?.getReader();
+      while (reader) {
+        restartTimer();
+        const { done, value } = await reader.read();
+        controller.signal.throwIfAborted();
+        if (done) break;
+        chunks.push(value);
+        length += value.byteLength;
+      }
+      const bytes = new Uint8Array(length);
+      let offset = 0;
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      return { ok: response.ok, status: response.status, bytes };
+    } catch (err) {
+      throw new ConnectionError(err instanceof Error ? err.message : "Request failed");
+    } finally {
+      clearTimeout(timer);
+      callerSignal?.removeEventListener("abort", onCallerAbort);
+    }
+  }
+
   private async requestWithParser<T>(
     options: RequestOptions,
     accept: string,
@@ -233,6 +332,7 @@ export class ShipmailClient {
     headers.set("Accept", accept);
     for (const [name, value] of Object.entries(methodOpts?.headers ?? {})) headers.set(name, value);
     if (methodOpts?.idempotencyKey) headers.set("Idempotency-Key", methodOpts.idempotencyKey);
+    if (options.omitIdempotencyKey) headers.delete("Idempotency-Key");
     let body: BodyInit | null = null;
     try {
       if (options.rawBody !== undefined) {

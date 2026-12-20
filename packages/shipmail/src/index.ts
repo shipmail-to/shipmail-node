@@ -528,6 +528,18 @@ export type {
 export type { DocsSearchResponse, DocsSearchResult, SearchDocsParams } from "./types/docs.js";
 export type { DomainLogo, DomainLogoContentType } from "./types/domain.js";
 export type {
+  CreateFileFolderParams,
+  CreateFileUploadParams,
+  FileDownload,
+  FileItem,
+  FileUpload,
+  FileUploadPart,
+  ListFilesParams,
+  SignFileUploadPartParams,
+  UpdateFileParams,
+  UploadFileParams,
+} from "./types/file.js";
+export type {
   NewsletterDesign,
   NewsletterDesignFont,
   NewsletterDesignState,

@@ -201,6 +201,18 @@ export type {
   ListEventQueuesParams,
 } from "./event-queue.js";
 export type {
+  CreateFileFolderParams,
+  CreateFileUploadParams,
+  FileDownload,
+  FileItem,
+  FileUpload,
+  FileUploadPart,
+  ListFilesParams,
+  SignFileUploadPartParams,
+  UpdateFileParams,
+  UploadFileParams,
+} from "./file.js";
+export type {
   CompleteImportUploadParams,
   CompleteImportUploadPart,
   CreateImportUploadParams,

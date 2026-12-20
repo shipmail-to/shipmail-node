@@ -1,10 +1,20 @@
 #!/usr/bin/env node
 
 import { createHash } from "node:crypto";
-import { realpathSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { constants, existsSync, realpathSync } from "node:fs";
+import {
+  copyFile,
+  link,
+  lstat,
+  mkdtemp,
+  open,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { cwd as processCwd, env as processEnv, exit, stderr, stdout } from "node:process";
 import { fileURLToPath } from "node:url";
 
@@ -97,12 +107,8 @@ import {
   runCommand,
   type StoredLogin,
 } from "./credentials";
-import {
-  isJsonObject,
-  isMessageMetadata,
-  isSendMessageParams,
-  isVerificationCode,
-} from "./message-input";
+import { automationSchema, blockSchema, segmentSchema } from "./json-input";
+import { isJsonObject, isMessageMetadata, isVerificationCode } from "./message-input";
 import {
   login,
   LOGIN_TIMEOUT_MS,
@@ -144,29 +150,6 @@ type ParsedArgs = {
 const DEFAULT_BASE_URL = "https://shipmail.to/api/v1";
 const ALLOWED_BASE_URL_HOSTS: readonly string[] = ["shipmail.to"];
 const RAW_REQUEST_TIMEOUT_MS = 30_000;
-const NEWSLETTER_BLOCK_TYPES: readonly string[] = [
-  "heading",
-  "paragraph",
-  "list",
-  "callout",
-  "button",
-  "image",
-  "video",
-  "columns",
-  "link_card",
-  "product",
-  "gallery",
-  "table",
-  "table_of_contents",
-  "link_list",
-  "quote",
-  "divider",
-  "spacer",
-  "code",
-  "event",
-  "poll",
-  "custom_html",
-] satisfies readonly NewsletterBlock["type"][];
 const WEBHOOK_EVENT_TYPE_SET = new Set<string>(WEBHOOK_EVENT_TYPES);
 const INBOX_FOLDER_ROLES = [
   "inbox",
@@ -722,23 +705,43 @@ function writeBatchResult(out: Output, batch: MessageBatch, options: ParsedArgs[
   }
 }
 
-async function readBatchMessages(value: string | undefined): Promise<SendMessageParams[]> {
+async function readBatchMessages(value: string | undefined): Promise<unknown[]> {
   const parsed = await readJsonInput(value);
   if (!Array.isArray(parsed) || parsed.length === 0 || parsed.length > MAX_MESSAGE_BATCH_SIZE) {
     throw new CliUsageError(
       `--messages must be a JSON array of 1 to ${MAX_MESSAGE_BATCH_SIZE} messages send bodies.`,
     );
   }
-  const messages: SendMessageParams[] = [];
-  for (const [index, message] of parsed.entries()) {
-    if (!isSendMessageParams(message)) {
+  for (const [index, item] of parsed.entries()) {
+    if (
+      !isJsonObject(item) ||
+      !Array.isArray(item["to"]) ||
+      !(typeof item["subject"] === "string" || isJsonObject(item["template"]))
+    ) {
       throw new CliUsageError(
         `--messages[${index}] must be a messages send body with "to" and "subject" or "template".`,
       );
     }
-    messages.push(message);
   }
-  return messages;
+  return parsed;
+}
+
+function assertJsonShape<T>(
+  schema: z.ZodType<T>,
+  input: unknown,
+  flag: string,
+  help: string,
+): asserts input is T {
+  const result = schema.safeParse(input);
+  if (result.success) return;
+  const parts = result.error.issues[0]?.path ?? [];
+  const path = parts
+    .map((part) => (typeof part === "number" ? "[" + part + "]" : "." + String(part)))
+    .join("");
+  if (parts.length > 1 && parts.at(-1) !== "type") {
+    throw new CliUsageError("Invalid or missing value at " + flag + path + ".");
+  }
+  throw new CliUsageError(help + " Check " + flag + path + ".");
 }
 
 async function readJsonInput(value: string | undefined): Promise<unknown> {
@@ -757,28 +760,6 @@ async function readTextInput(value: string | undefined): Promise<string | undefi
   return value;
 }
 
-function isNewsletterBlock(value: unknown): value is NewsletterBlock {
-  return (
-    isJsonObject(value) &&
-    typeof value["type"] === "string" &&
-    NEWSLETTER_BLOCK_TYPES.includes(value["type"])
-  );
-}
-
-function isAutomationDefinition(value: unknown): value is AutomationDefinition {
-  if (!isJsonObject(value) || !isJsonObject(value["trigger"]) || !isJsonObject(value["scope"])) {
-    return false;
-  }
-  return (
-    typeof value["trigger"]["type"] === "string" &&
-    Array.isArray(value["conditions"]) &&
-    Array.isArray(value["actions"]) &&
-    (value["mode"] === "draft" || value["mode"] === "send") &&
-    Array.isArray(value["scope"]["mailbox_ids"]) &&
-    Array.isArray(value["scope"]["calendar_addresses"])
-  );
-}
-
 async function readNewsletterBlocks(
   value: string | undefined,
 ): Promise<readonly NewsletterBlock[]> {
@@ -789,11 +770,14 @@ async function readNewsletterBlocks(
   if (parsed.length === 0) {
     throw new CliUsageError("--blocks must include at least one block.");
   }
-  if (!parsed.every(isNewsletterBlock)) {
-    throw new CliUsageError(
-      `Every --blocks item must be an object whose type is one of: ${NEWSLETTER_BLOCK_TYPES.join(", ")}.`,
-    );
-  }
+  assertJsonShape(
+    z.array(blockSchema),
+    parsed,
+    "--blocks",
+    "Every --blocks item must be an object whose type is one of " +
+      blockSchema.options.map((block) => block.shape.type.value).join(", ") +
+      ".",
+  );
   return parsed;
 }
 
@@ -845,23 +829,14 @@ function parseWelcomeCondition(
   throw new CliUsageError("--condition must be clicked, not_clicked or everyone.");
 }
 
-function isSegmentDefinition(value: unknown): value is SegmentDefinition {
-  return (
-    isJsonObject(value) &&
-    (value["match"] === "all" || value["match"] === "any") &&
-    Array.isArray(value["rules"]) &&
-    value["rules"].length > 0 &&
-    value["rules"].every((rule) => isJsonObject(rule) && typeof rule["kind"] === "string")
-  );
-}
-
 async function segmentDefinition(value: string | undefined): Promise<SegmentDefinition> {
   const parsed = await readJsonInput(value);
-  if (!isSegmentDefinition(parsed)) {
-    throw new CliUsageError(
-      '--definition must be a JSON object with match ("all" or "any") and a non-empty rules array.',
-    );
-  }
+  assertJsonShape(
+    segmentSchema,
+    parsed,
+    "--definition",
+    '--definition must be a JSON object with match ("all" or "any") and a non-empty rules array.',
+  );
   return parsed;
 }
 
@@ -901,11 +876,12 @@ async function emailCopyOption(
 
 async function automationDefinition(value: string | undefined): Promise<AutomationDefinition> {
   const parsed = await readJsonInput(value);
-  if (!isAutomationDefinition(parsed)) {
-    throw new CliUsageError(
-      "--definition must be a JSON object with trigger, conditions, actions, mode (draft or send) and scope { mailbox_ids, calendar_addresses }.",
-    );
-  }
+  assertJsonShape(
+    automationSchema,
+    parsed,
+    "--definition",
+    "--definition must be a JSON object with trigger, conditions, actions, mode (draft or send) and scope { mailbox_ids, calendar_addresses }.",
+  );
   return parsed;
 }
 
@@ -1425,6 +1401,14 @@ Usage:
     (a --start that moves a repeating event after its recurrence until gets a 422)
   shipmail calendar events delete <event-id> --mailbox hello@example.com
   shipmail calendar availability --mailbox hello@example.com --from 2026-08-03T00:00:00Z --to 2026-08-04T00:00:00Z [--duration 30] [--timezone Europe/Paris] [--days 1,2,3,4,5] [--window-start 540] [--window-end 1020]
+  shipmail files ls [--folder <folder-id>] [--limit 25] [--cursor cur]
+    (Team files in Drive only; the key's creator needs a seat)
+  shipmail files get <id>
+  shipmail files mkdir <name> [--parent <folder-id>]
+  shipmail files mv <id> [--name "New name"] [--parent <folder-id>|root]
+  shipmail files rm <id>  (moves the item to Trash for 30 days)
+  shipmail files upload <path> [--name "Report.pdf"] [--parent <folder-id>] [--content-type application/pdf]  (up to 2 GB)
+  shipmail files download <id> [--output path]  (default: the file's name in the current directory, never over an existing file)
   shipmail booking-settings get
   shipmail booking-settings update [--accent "#2563eb"] [--corners round|soft|square] [--show-badge true|false] [--embed-site example.com ... | --clear-embed-sites]
   shipmail bookings list [--booking-page-id <id>] [--status confirmed|cancelled] [--from <timestamp>] [--to <timestamp>] [--limit 25] [--cursor <cursor>]
@@ -2933,10 +2917,12 @@ async function runMessages(client: ShipmailClient, parsed: ParsedArgs, out: Outp
     const idempotencyKey = getString(parsed.options, "idempotency-key");
     writeBatchResult(
       out,
-      await client.messages.sendBatch(
-        { messages: await readBatchMessages(getRequiredString(parsed.options, "messages")) },
-        idempotencyKey ? { idempotencyKey } : undefined,
-      ),
+      await client.request<MessageBatch>({
+        method: "POST",
+        path: "/messages/batch",
+        body: { messages: await readBatchMessages(getRequiredString(parsed.options, "messages")) },
+        methodOptions: idempotencyKey ? { idempotencyKey } : undefined,
+      }),
       parsed.options,
     );
     return;
@@ -5502,6 +5488,147 @@ async function runBookingLinks(
   throw new CliUsageError("Unknown booking-links command.");
 }
 
+function filesParent(options: ParsedArgs["options"]): string | null | undefined {
+  const parent = getString(options, "parent");
+  return parent === "root" ? null : parent;
+}
+
+async function readFilesUpload(path: string): Promise<Uint8Array> {
+  const file = await open(realpathSync(path), "r");
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile()) throw new CliUsageError("Choose a regular file to upload.");
+    const { size } = stat;
+    if (size > 2 * 1024 ** 3) throw new CliUsageError("Drive files cannot exceed 2 GB.");
+    const data = new Uint8Array(size);
+    let offset = 0;
+    while (offset < size) {
+      const length = Math.min(size - offset, 8 * 1024 ** 2);
+      const { bytesRead } = await file.read(data.subarray(offset, offset + length));
+      if (!bytesRead) throw new CliUsageError("The file changed while it was being read.");
+      offset += bytesRead;
+    }
+    if ((await file.stat()).size !== size) {
+      throw new CliUsageError("The file changed while it was being read.");
+    }
+    return data;
+  } finally {
+    await file.close();
+  }
+}
+
+async function saveFilesDownload(path: string, bytes: Uint8Array, replace: boolean): Promise<void> {
+  if (replace) {
+    const existing = await lstat(path).catch((error: unknown) => {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (existing && !existing.isFile()) {
+      throw new CliUsageError(
+        "Choose a regular file for --output. Shipmail cannot replace a directory, device or symbolic link.",
+      );
+    }
+  }
+  const directory = await mkdtemp(join(dirname(path), ".shipmail-"));
+  const temporary = join(directory, "download");
+  try {
+    await writeFile(temporary, bytes, { flag: "wx", mode: 0o600 });
+    if (replace) await rename(temporary, path);
+    else {
+      try {
+        await link(temporary, path);
+      } catch (error) {
+        if (error instanceof Error && "code" in error && error.code === "EEXIST") throw error;
+        await copyFile(temporary, path, constants.COPYFILE_EXCL);
+      }
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+async function runFiles(client: ShipmailClient, parsed: ParsedArgs, out: Output): Promise<void> {
+  const subcommand = parsed.positional[1];
+  const options = parsed.options;
+  if (subcommand === "ls" || subcommand === "list") {
+    writeJson(
+      out,
+      await client.files.list({
+        folder_id: getString(options, "folder"),
+        limit: getNumber(options, "limit"),
+        cursor: getString(options, "cursor"),
+      }),
+    );
+    return;
+  }
+  if (subcommand === "get") {
+    writeJson(out, await client.files.get(requirePositional(parsed.positional, 2, "file id")));
+    return;
+  }
+  if (subcommand === "mkdir") {
+    const name = requirePositional(parsed.positional, 2, "folder name");
+    writeJson(out, await client.files.createFolder({ name, parent_id: filesParent(options) }));
+    return;
+  }
+  if (subcommand === "mv") {
+    const id = requirePositional(parsed.positional, 2, "file id");
+    const name = getString(options, "name");
+    const parent = filesParent(options);
+    if (name === undefined && parent === undefined) {
+      throw new CliUsageError("Pass --name, --parent, or both.");
+    }
+    writeJson(
+      out,
+      await client.files.update(id, {
+        ...(name === undefined ? {} : { name }),
+        ...(parent === undefined ? {} : { parent_id: parent }),
+      }),
+    );
+    return;
+  }
+  if (subcommand === "rm") {
+    writeJson(out, await client.files.trash(requirePositional(parsed.positional, 2, "file id")));
+    return;
+  }
+  if (subcommand === "upload") {
+    const filePath = requirePositional(parsed.positional, 2, "file");
+    const data = await readFilesUpload(filePath);
+    const name = getString(options, "name") ?? basename(filePath);
+    writeJson(
+      out,
+      await client.files.upload({
+        name,
+        data,
+        content_type: getString(options, "content-type") ?? contentTypeForFilename(name),
+        parent_id: filesParent(options),
+      }),
+    );
+    return;
+  }
+  if (subcommand === "download") {
+    const id = requirePositional(parsed.positional, 2, "file id");
+    const output = getString(options, "output");
+    if (output !== undefined) {
+      await saveFilesDownload(output, await client.files.download(id), true);
+      out.write(`${output}\n`);
+      return;
+    }
+    const outputPath = basename((await client.files.get(id)).name);
+    const exists = (): CliUsageError =>
+      new CliUsageError(
+        `${outputPath} already exists. Pass --output <path> to save the file elsewhere.`,
+      );
+    if (existsSync(outputPath)) throw exists();
+    const bytes = await client.files.download(id);
+    await saveFilesDownload(outputPath, bytes, false).catch((error: unknown) => {
+      throw error instanceof Error && "code" in error && error.code === "EEXIST" ? exists() : error;
+    });
+    out.write(`${outputPath}\n`);
+    return;
+  }
+  throw new CliUsageError("Unknown files command.");
+}
+
 async function runBookingSettings(
   client: ShipmailClient,
   parsed: ParsedArgs,
@@ -5891,6 +6018,7 @@ export async function runCli(
     else if (command === "newsletter-domains") await runNewsletterDomains(client, parsed, out);
     else if (command === "audiences") await runAudiences(client, parsed, out);
     else if (command === "calendar") await runCalendar(client, parsed, out);
+    else if (command === "files") await runFiles(client, parsed, out);
     else if (command === "booking-settings") await runBookingSettings(client, parsed, out);
     else if (command === "bookings") await runBookings(client, parsed, out);
     else if (command === "booking-pages") await runBookingPages(client, parsed, out);

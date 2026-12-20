@@ -14,6 +14,8 @@ export const API_KEY_SCOPES = [
   "customers:write",
   "domains:read",
   "domains:write",
+  "files:read",
+  "files:write",
   "mailboxes:read",
   "mailboxes:export",
   "mailboxes:write",
@@ -66,6 +68,8 @@ export const API_KEY_SCOPE_DESCRIPTIONS: Readonly<Record<ApiKeyScope, string>> =
   "customers:write": "Create, update, sync, and delete customers.",
   "domains:read": "List, retrieve, and verify domains.",
   "domains:write": "Create, update, and delete domains.",
+  "files:read": "List Team files and folders in Drive, and download files.",
+  "files:write": "Upload files, create folders, and rename, move, or trash Team items in Drive.",
   "mailboxes:read": "List and retrieve mailboxes.",
   "mailboxes:export": "Create and download mailbox content exports.",
   "mailboxes:write":

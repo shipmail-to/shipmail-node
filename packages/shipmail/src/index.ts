@@ -149,6 +149,7 @@ export type {
   DomainVerificationResult,
   DownloadInboxAttachmentParams,
   DraftAttachmentSelection,
+  DuplicateBookingPageParams,
   EmailAuthenticationResults,
   EmailAuthVerdict,
   EmailCopy,

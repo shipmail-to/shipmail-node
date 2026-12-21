@@ -1413,11 +1413,12 @@ Usage:
   shipmail booking-settings update [--accent "#2563eb"] [--corners round|soft|square] [--show-badge true|false] [--embed-site example.com ... | --clear-embed-sites]
   shipmail bookings list [--booking-page-id <id>] [--status confirmed|cancelled] [--from <timestamp>] [--to <timestamp>] [--limit 25] [--cursor <cursor>]
   shipmail booking-pages list [--limit 25] [--cursor cur]
-  shipmail booking-pages create --name "Intro" --mailbox hello@example.com --slug intro --duration-minutes 30 --availability-days 1,2,3,4,5 --window-start-minutes 540 --window-end-minutes 1020 --timezone America/New_York [--lock-timezone true] [--conferencing-provider zoom|google_meet] [--notify-host true|false] [--require-email-verification true|false] [--questions JSON|@file] [--duration-options 15,30,60] [--weekly-hours JSON|@file] [--date-overrides JSON|@file] [--max-bookings-per-day 4] [--max-bookings-per-week 12] [--reminder-minutes-before 60,1440] [--follow-up-minutes-after 60|1440 --follow-up-message "..."|@file]
+  shipmail booking-pages create [--last-bookable-date YYYY-MM-DD] [--redirect-url https://example.com/thanks] --name "Intro" --mailbox hello@example.com --slug intro --duration-minutes 30 --availability-days 1,2,3,4,5 --window-start-minutes 540 --window-end-minutes 1020 --timezone America/New_York [--lock-timezone true] [--conferencing-provider zoom|google_meet] [--notify-host true|false] [--require-email-verification true|false] [--questions JSON|@file] [--duration-options 15,30,60] [--weekly-hours JSON|@file] [--date-overrides JSON|@file] [--max-bookings-per-day 4] [--max-bookings-per-week 12] [--reminder-minutes-before 60,1440] [--follow-up-minutes-after 60|1440 --follow-up-message "..."|@file]
   shipmail booking-pages create --name "Consult" --mailbox hello@example.com --slug consult --duration-minutes 30 --timezone Europe/Lisbon --weekly-hours '[{"day":1,"start_minutes":540,"end_minutes":720},{"day":1,"start_minutes":780,"end_minutes":1020}]'
   shipmail booking-pages get <id>
+  shipmail booking-pages duplicate <id> [--name "..."] [--slug copy] [--last-bookable-date YYYY-MM-DD|none] [--redirect-url https://example.com/thanks|none]
   shipmail booking-pages slots <id> [--from 2026-11-09T00:00:00Z] [--to 2026-11-16T00:00:00Z] [--duration 60]
-  shipmail booking-pages update <id> [--name "..."] [--lock-timezone true|false] [--conferencing-provider zoom|google_meet|none] [--active false] [--notify-host true|false] [--require-email-verification true|false] [--questions JSON|@file] [--duration-options 15,30,60|none] [--weekly-hours JSON|@file] [--date-overrides JSON|@file] [--max-bookings-per-day 4|none] [--max-bookings-per-week 12|none] [--reminder-minutes-before 60,1440|none] [--follow-up-minutes-after 60|1440|none] [--follow-up-message "..."|@file|none]
+  shipmail booking-pages update <id> [--last-bookable-date YYYY-MM-DD|none] [--redirect-url https://example.com/thanks|none] [--name "..."] [--lock-timezone true|false] [--conferencing-provider zoom|google_meet|none] [--active false] [--notify-host true|false] [--require-email-verification true|false] [--questions JSON|@file] [--duration-options 15,30,60|none] [--weekly-hours JSON|@file] [--date-overrides JSON|@file] [--max-bookings-per-day 4|none] [--max-bookings-per-week 12|none] [--reminder-minutes-before 60,1440|none] [--follow-up-minutes-after 60|1440|none] [--follow-up-message "..."|@file|none]
   shipmail booking-pages delete <id>
   shipmail booking-links list [--status open|booked|expired|revoked] [--limit 25] [--cursor cur]
   shipmail booking-links create --name "Call with Sam" --mailbox hello@example.com --duration-minutes 30 --timezone Europe/Lisbon --range 2026-11-02T09:00:00Z/2026-11-02T12:00:00Z [--range ...] [--source-page bkp_...] [--max-bookings 1|unlimited] [--expires-at 2026-11-10T00:00:00Z]
@@ -5679,6 +5680,15 @@ async function runBookings(client: ShipmailClient, parsed: ParsedArgs, out: Outp
   );
 }
 
+function bookingPageOptions(options: ParsedArgs["options"]) {
+  const end = getString(options, "last-bookable-date");
+  const redirect = getString(options, "redirect-url");
+  return {
+    last_bookable_date: end === "none" ? null : end,
+    redirect_url: redirect === "none" ? null : redirect,
+  };
+}
+
 async function runBookingPages(
   client: ShipmailClient,
   parsed: ParsedArgs,
@@ -5722,6 +5732,7 @@ async function runBookingPages(
       buffer_minutes: getNumber(options, "buffer-minutes"),
       minimum_notice_minutes: getNumber(options, "minimum-notice-minutes"),
       max_advance_days: getNumber(options, "max-advance-days"),
+      ...bookingPageOptions(options),
       conferencing_provider: getConferencingProvider(options),
       active: getBoolean(options, "active"),
       notify_host: getBoolean(options, "notify-host"),
@@ -5736,6 +5747,18 @@ async function runBookingPages(
     writeJson(
       out,
       await client.bookingPages.get(requirePositional(parsed.positional, 2, "booking page id")),
+    );
+    return;
+  }
+  if (subcommand === "duplicate") {
+    const id = requirePositional(parsed.positional, 2, "booking page id");
+    writeJson(
+      out,
+      await client.bookingPages.duplicate(id, {
+        name: getString(options, "name"),
+        slug: getString(options, "slug"),
+        ...bookingPageOptions(options),
+      }),
     );
     return;
   }
@@ -5768,6 +5791,7 @@ async function runBookingPages(
       buffer_minutes: getNumber(options, "buffer-minutes"),
       minimum_notice_minutes: getNumber(options, "minimum-notice-minutes"),
       max_advance_days: getNumber(options, "max-advance-days"),
+      ...bookingPageOptions(options),
       conferencing_provider: getConferencingProvider(options),
       active: getBoolean(options, "active"),
       notify_host: getBoolean(options, "notify-host"),

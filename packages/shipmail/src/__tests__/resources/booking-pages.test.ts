@@ -32,6 +32,8 @@ const mockPage: BookingPage = {
   buffer_minutes: 0,
   minimum_notice_minutes: 0,
   max_advance_days: 30,
+  last_bookable_date: "2027-01-05",
+  redirect_url: "https://example.com/thanks",
   conferencing_provider: "zoom",
   active: true,
   notify_host: true,
@@ -83,6 +85,20 @@ describe("BookingPages", () => {
     expect(page.conferencing_provider).toBe("zoom");
     expect(page.notify_host).toBe(true);
     expect(page.questions[0]?.id).toBe("q_company");
+  });
+
+  test("duplicate posts an empty object to keep all settings", async () => {
+    const client = createClient((input, init) => {
+      expect(init?.method).toBe("POST");
+      expect(new URL(String(input)).pathname).toBe("/v1/booking-pages/bkp_1/duplicate");
+      expect(JSON.parse(init?.body as string)).toEqual({});
+      return Response.json({ ...mockPage, active: false });
+    });
+    expect(await client.bookingPages.duplicate("bkp_1")).toMatchObject({
+      active: false,
+      redirect_url: mockPage.redirect_url,
+      last_bookable_date: mockPage.last_bookable_date,
+    });
   });
 
   test("list sends GET /booking-pages", async () => {

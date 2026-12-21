@@ -4,6 +4,7 @@ import type {
   BookingPage,
   BookingPageSlots,
   CreateBookingPageParams,
+  DuplicateBookingPageParams,
   GetBookingPageSlotsParams,
   ListBookingPagesParams,
   UpdateBookingPageParams,
@@ -54,6 +55,20 @@ export class BookingPages extends ApiResource {
       method: "GET",
       path: `/booking-pages/${encodeURIComponent(id)}/slots`,
       query: { from: params?.from, to: params?.to, duration: params?.duration },
+      methodOptions: options,
+    });
+  }
+
+  /** Copy settings into a paused page on the same mailbox. */
+  duplicate(
+    id: string,
+    params: DuplicateBookingPageParams = {},
+    options?: MethodOptions,
+  ): Promise<BookingPage> {
+    return this.client.request<BookingPage>({
+      method: "POST",
+      path: `/booking-pages/${encodeURIComponent(id)}/duplicate`,
+      body: params,
       methodOptions: options,
     });
   }

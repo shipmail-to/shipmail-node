@@ -5872,6 +5872,35 @@ describe("shipmail CLI", () => {
     expect(stderr.text()).toContain("--questions must be a JSON array");
   });
 
+  test("duplicates a booking page with a fixed date and default confirmation", async () => {
+    let captured: CapturedRequest | undefined;
+    const code = await runCli(
+      [
+        "booking-pages",
+        "duplicate",
+        "bkp_1",
+        "--last-bookable-date",
+        "2027-01-05",
+        "--redirect-url",
+        "none",
+      ],
+      {
+        stdout: createOutput().out,
+        env: { SHIPMAIL_API_KEY: "sm_live_test" },
+        fetch: stubFetch(async (input, init) => {
+          captured = { url: new URL(String(input)), init };
+          return jsonResponse({ id: "bkp_2", active: false });
+        }),
+      },
+    );
+    expect(code).toBe(0);
+    expect(captured?.url.pathname).toBe("/api/v1/booking-pages/bkp_1/duplicate");
+    expect(JSON.parse(String(captured?.init?.body))).toEqual({
+      last_bookable_date: "2027-01-05",
+      redirect_url: null,
+    });
+  });
+
   test("reads a booking page's slots", async () => {
     const stdout = createOutput();
     let captured: CapturedRequest | undefined;

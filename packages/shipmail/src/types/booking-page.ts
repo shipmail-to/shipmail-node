@@ -54,6 +54,10 @@ export type BookingPageFollowUpMinutes = (typeof BOOKING_PAGE_FOLLOW_UP_MINUTES)
 
 /** The scheduling and email fields shared by the page and its create and update params. */
 type BookingPageSchedulingInput = {
+  /** Inclusive YYYY-MM-DD in the page time zone. Null removes the fixed end date. */
+  readonly last_bookable_date?: string | null | undefined;
+  /** HTTPS destination after booking. Null selects the default confirmation. */
+  readonly redirect_url?: string | null | undefined;
   /** Extra lengths a visitor can choose, 5 to 480 minutes, at most 6. `duration_minutes` must be one of them. */
   readonly duration_options?: readonly number[] | undefined;
   /** Wins over `availability_days` and the window fields, which the server derives from it. */
@@ -93,6 +97,8 @@ export type BookingPage = {
   readonly buffer_minutes: number;
   readonly minimum_notice_minutes: number;
   readonly max_advance_days: number;
+  readonly last_bookable_date: string | null;
+  readonly redirect_url: string | null;
   readonly conferencing_provider: ConferencingProviderId | null;
   readonly active: boolean;
   /** Email the page's mailbox when a visitor books, reschedules or cancels. */
@@ -145,6 +151,11 @@ export type CreateBookingPageParams = BookingPageSchedulingInput & {
   /** At most 10. Defaults to none. */
   readonly questions?: readonly BookingPageQuestionInput[] | undefined;
 };
+
+export type DuplicateBookingPageParams = Pick<
+  UpdateBookingPageParams,
+  "name" | "slug" | "last_bookable_date" | "redirect_url"
+>;
 
 export type UpdateBookingPageParams = BookingPageSchedulingInput & {
   readonly name?: string | undefined;

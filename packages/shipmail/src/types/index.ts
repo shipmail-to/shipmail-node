@@ -69,6 +69,7 @@ export type {
   BookingPageWeeklyInterval,
   ConferencingProviderId,
   CreateBookingPageParams,
+  DuplicateBookingPageParams,
   GetBookingPageSlotsParams,
   ListBookingPagesParams,
   UpdateBookingPageParams,

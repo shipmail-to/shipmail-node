@@ -36,6 +36,7 @@ const mockPage: BookingPage = {
   redirect_url: "https://example.com/thanks",
   conferencing_provider: "zoom",
   active: true,
+  additional_attendees: [],
   notify_host: true,
   require_email_verification: false,
   questions: [{ id: "q_company", label: "Company", type: "text", required: false }],

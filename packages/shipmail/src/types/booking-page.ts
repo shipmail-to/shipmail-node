@@ -103,6 +103,7 @@ export type BookingPage = {
   readonly active: boolean;
   /** Email the page's mailbox when a visitor books, reschedules or cancels. */
   readonly notify_host: boolean;
+  readonly additional_attendees: readonly string[];
   /** Visitors enter a code sent to their email before the booking is made. */
   readonly require_email_verification: boolean;
   readonly questions: readonly BookingPageQuestion[];
@@ -146,6 +147,8 @@ export type CreateBookingPageParams = BookingPageSchedulingInput & {
   readonly active?: boolean | undefined;
   /** Defaults to true. */
   readonly notify_host?: boolean | undefined;
+  /** Up to 10 addresses for new bookings. An empty list clears them. */
+  readonly additional_attendees?: readonly string[] | undefined;
   /** Defaults to false. */
   readonly require_email_verification?: boolean | undefined;
   /** At most 10. Defaults to none. */
@@ -174,6 +177,8 @@ export type UpdateBookingPageParams = BookingPageSchedulingInput & {
   readonly conferencing_provider?: ConferencingProviderId | null | undefined;
   readonly active?: boolean | undefined;
   readonly notify_host?: boolean | undefined;
+  /** Up to 10 addresses for new bookings. An empty list clears them. */
+  readonly additional_attendees?: readonly string[] | undefined;
   readonly require_email_verification?: boolean | undefined;
   /** Replaces the whole list. Keep a question's `id` to keep it. */
   readonly questions?: readonly BookingPageQuestionInput[] | undefined;

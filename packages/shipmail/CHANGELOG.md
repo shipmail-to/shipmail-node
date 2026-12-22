@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.20 (2026-12-22)
+
+
+### Features
+
+* invite teammates to bookings, reschedules and cancellations
+* prefill personal booking links, track reports and create Google Meet links for calendar events
+
 ## 0.6.19 (2026-12-21)
 
 

@@ -202,6 +202,8 @@ export type CreateCalendarEventParams = {
   readonly duration?: string | undefined;
   readonly all_day?: boolean | undefined;
   readonly location?: string | undefined;
+  /** Requires operation_key. Omit video_url when requesting a new meeting. */
+  readonly conferencing_provider?: "google_meet" | undefined;
   readonly video_url?: string | undefined;
   readonly color?: string | undefined;
   readonly status?: CalendarEventStatus | undefined;

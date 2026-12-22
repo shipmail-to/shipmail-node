@@ -1395,7 +1395,7 @@ Usage:
   shipmail calendar events list --mailbox hello@example.com --from 2026-08-01T00:00:00Z --to 2026-08-08T00:00:00Z [--calendar-id id|xcal_id] [--search "board review"] [--expand true] [--limit 100]
     (--search matches title, description, location and attendees; every word must match the start of a word)
     (a subscribed calendar's xcal_ id lists its read-only events; --search cannot be used with it)
-  shipmail calendar events create --mailbox hello@example.com --title "Sync" --start 2026-08-01T14:00:00 [--timezone Europe/Paris] [--duration PT30M] [--invitation-language en|fr|es] [--attendees JSON|@file] [--reminders JSON|@file] [--operation-key key] [--send-invitations true|false]
+  shipmail calendar events create --mailbox hello@example.com --title "Sync" --start 2026-08-01T14:00:00 [--timezone Europe/Paris] [--duration PT30M] [--invitation-language en|fr|es] [--attendees JSON|@file] [--reminders JSON|@file] [--operation-key key] [--video-url URL | --conferencing-provider google_meet] [--send-invitations true|false]
   shipmail calendar events get <event-id> --mailbox hello@example.com
   shipmail calendar events update <event-id> --mailbox hello@example.com [--title "..."] [--start ...] [--invitation-language en|fr|es] [--operation-key key] [--expected-revision sha256] [--send-guest-updates true|false]
     (a --start that moves a repeating event after its recurrence until gets a 422)
@@ -1413,15 +1413,15 @@ Usage:
   shipmail booking-settings update [--accent "#2563eb"] [--corners round|soft|square] [--show-badge true|false] [--embed-site example.com ... | --clear-embed-sites]
   shipmail bookings list [--booking-page-id <id>] [--status confirmed|cancelled] [--from <timestamp>] [--to <timestamp>] [--limit 25] [--cursor <cursor>]
   shipmail booking-pages list [--limit 25] [--cursor cur]
-  shipmail booking-pages create [--last-bookable-date YYYY-MM-DD] [--redirect-url https://example.com/thanks] --name "Intro" --mailbox hello@example.com --slug intro --duration-minutes 30 --availability-days 1,2,3,4,5 --window-start-minutes 540 --window-end-minutes 1020 --timezone America/New_York [--lock-timezone true] [--conferencing-provider zoom|google_meet] [--notify-host true|false] [--require-email-verification true|false] [--questions JSON|@file] [--duration-options 15,30,60] [--weekly-hours JSON|@file] [--date-overrides JSON|@file] [--max-bookings-per-day 4] [--max-bookings-per-week 12] [--reminder-minutes-before 60,1440] [--follow-up-minutes-after 60|1440 --follow-up-message "..."|@file]
+  shipmail booking-pages create [--last-bookable-date YYYY-MM-DD] [--redirect-url https://example.com/thanks] --name "Intro" --mailbox hello@example.com --slug intro --duration-minutes 30 --availability-days 1,2,3,4,5 --window-start-minutes 540 --window-end-minutes 1020 --timezone America/New_York [--lock-timezone true] [--conferencing-provider zoom|google_meet] [--notify-host true|false] [--additional-attendees email,email|none] [--require-email-verification true|false] [--questions JSON|@file] [--duration-options 15,30,60] [--weekly-hours JSON|@file] [--date-overrides JSON|@file] [--max-bookings-per-day 4] [--max-bookings-per-week 12] [--reminder-minutes-before 60,1440] [--follow-up-minutes-after 60|1440 --follow-up-message "..."|@file]
   shipmail booking-pages create --name "Consult" --mailbox hello@example.com --slug consult --duration-minutes 30 --timezone Europe/Lisbon --weekly-hours '[{"day":1,"start_minutes":540,"end_minutes":720},{"day":1,"start_minutes":780,"end_minutes":1020}]'
   shipmail booking-pages get <id>
   shipmail booking-pages duplicate <id> [--name "..."] [--slug copy] [--last-bookable-date YYYY-MM-DD|none] [--redirect-url https://example.com/thanks|none]
   shipmail booking-pages slots <id> [--from 2026-11-09T00:00:00Z] [--to 2026-11-16T00:00:00Z] [--duration 60]
-  shipmail booking-pages update <id> [--last-bookable-date YYYY-MM-DD|none] [--redirect-url https://example.com/thanks|none] [--name "..."] [--lock-timezone true|false] [--conferencing-provider zoom|google_meet|none] [--active false] [--notify-host true|false] [--require-email-verification true|false] [--questions JSON|@file] [--duration-options 15,30,60|none] [--weekly-hours JSON|@file] [--date-overrides JSON|@file] [--max-bookings-per-day 4|none] [--max-bookings-per-week 12|none] [--reminder-minutes-before 60,1440|none] [--follow-up-minutes-after 60|1440|none] [--follow-up-message "..."|@file|none]
+  shipmail booking-pages update <id> [--last-bookable-date YYYY-MM-DD|none] [--redirect-url https://example.com/thanks|none] [--name "..."] [--lock-timezone true|false] [--conferencing-provider zoom|google_meet|none] [--active false] [--notify-host true|false] [--additional-attendees email,email|none] [--require-email-verification true|false] [--questions JSON|@file] [--duration-options 15,30,60|none] [--weekly-hours JSON|@file] [--date-overrides JSON|@file] [--max-bookings-per-day 4|none] [--max-bookings-per-week 12|none] [--reminder-minutes-before 60,1440|none] [--follow-up-minutes-after 60|1440|none] [--follow-up-message "..."|@file|none]
   shipmail booking-pages delete <id>
   shipmail booking-links list [--status open|booked|expired|revoked] [--limit 25] [--cursor cur]
-  shipmail booking-links create --name "Call with Sam" --mailbox hello@example.com --duration-minutes 30 --timezone Europe/Lisbon --range 2026-11-02T09:00:00Z/2026-11-02T12:00:00Z [--range ...] [--source-page bkp_...] [--max-bookings 1|unlimited] [--expires-at 2026-11-10T00:00:00Z]
+  shipmail booking-links create --name "Call with Sam" --mailbox hello@example.com --duration-minutes 30 --timezone Europe/Lisbon --range 2026-11-02T09:00:00Z/2026-11-02T12:00:00Z [--range ...] [--source-page bkp_...] [--prefill JSON|@file] [--metadata JSON|@file] [--max-bookings 1|unlimited] [--expires-at 2026-11-10T00:00:00Z]
   shipmail booking-links get <id>
   shipmail booking-links update <id> [--name "..."] [--range start/end|none] [--max-bookings n|unlimited] [--expires-at iso|none] [--source-page id|none]
   shipmail booking-links revoke <id>
@@ -5197,6 +5197,7 @@ async function runCalendarEvents(
       start: getRequiredString(options, "start"),
       calendar_id: getString(options, "calendar-id"),
       operation_key: getString(options, "operation-key"),
+      conferencing_provider: getEnum(options, "conferencing-provider", ["google_meet"] as const),
       send_invitations: getBoolean(options, "send-invitations"),
       ...(await calendarEventFields(options)),
     };
@@ -5438,7 +5439,25 @@ async function runBookingLinks(
   if (subcommand === "create") {
     const ranges = parseBookingLinkRanges(options);
     if (ranges === null) throw new CliUsageError("--range none only applies to update.");
+    const details = z
+      .object({
+        prefill: z
+          .strictObject({
+            name: z.string().optional(),
+            email: z.string().optional(),
+            answers: z.record(z.string(), z.string()).optional(),
+          })
+          .optional(),
+        metadata: z.record(z.string(), z.string()).optional(),
+      })
+      .safeParse({
+        prefill: await readJsonInput(getString(options, "prefill")),
+        metadata: await readJsonInput(getString(options, "metadata")),
+      });
+    if (!details.success)
+      throw new CliUsageError("Invalid booking link --prefill or --metadata JSON.");
     const params: CreateBookingLinkParams = {
+      ...details.data,
       name: getRequiredString(options, "name"),
       mailbox: getRequiredString(options, "mailbox"),
       duration_minutes: requireNumber(options, "duration-minutes"),
@@ -5680,6 +5699,11 @@ async function runBookings(client: ShipmailClient, parsed: ParsedArgs, out: Outp
   );
 }
 
+function bookingAttendees(options: ParsedArgs["options"]): readonly string[] | undefined {
+  const attendees = optionalIdList(options, "additional-attendees");
+  return attendees?.length === 1 && attendees[0] === "none" ? [] : attendees;
+}
+
 function bookingPageOptions(options: ParsedArgs["options"]) {
   const end = getString(options, "last-bookable-date");
   const redirect = getString(options, "redirect-url");
@@ -5736,6 +5760,7 @@ async function runBookingPages(
       conferencing_provider: getConferencingProvider(options),
       active: getBoolean(options, "active"),
       notify_host: getBoolean(options, "notify-host"),
+      additional_attendees: bookingAttendees(options),
       require_email_verification: getBoolean(options, "require-email-verification"),
       questions: await readBookingPageQuestions(options),
       ...scheduling,
@@ -5795,6 +5820,7 @@ async function runBookingPages(
       conferencing_provider: getConferencingProvider(options),
       active: getBoolean(options, "active"),
       notify_host: getBoolean(options, "notify-host"),
+      additional_attendees: bookingAttendees(options),
       require_email_verification: getBoolean(options, "require-email-verification"),
       questions: await readBookingPageQuestions(options),
       ...(await readBookingPageScheduling(options)),

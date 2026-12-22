@@ -17,6 +17,7 @@ export type Booking = {
   readonly ends_at: string;
   readonly booker: { readonly name: string; readonly address: string };
   readonly booker_time_zone: string | null;
+  readonly metadata: Readonly<Record<string, string>>;
   /** Null for historical bookings whose answers are unavailable. */
   readonly answers: readonly BookingAnswer[] | null;
   readonly created_at: string;

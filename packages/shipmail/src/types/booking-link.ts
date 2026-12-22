@@ -36,6 +36,16 @@ export type ListBookingLinksParams = PaginationParams & {
 };
 
 export type CreateBookingLinkParams = {
+  /** Anyone with the open link can see and edit these defaults. */
+  readonly prefill?:
+    | {
+        readonly name?: string | undefined;
+        readonly email?: string | undefined;
+        readonly answers?: Readonly<Record<string, string>> | undefined;
+      }
+    | undefined;
+  /** Server-set fields replace visitor metadata and stay off the public form. */
+  readonly metadata?: Readonly<Record<string, string>> | undefined;
   readonly name: string;
   readonly mailbox: string;
   readonly duration_minutes: number;

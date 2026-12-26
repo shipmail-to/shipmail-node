@@ -400,6 +400,7 @@ export type {
   NewsletterAssetStorageUsage,
   NewsletterAssetUpload,
   NewsletterBlock,
+  NewsletterBlockBackground,
   NewsletterBlockChannel,
   NewsletterBlockSegmentRule,
   NewsletterBlockVisibility,

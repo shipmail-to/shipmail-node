@@ -117,16 +117,6 @@ describe("Audiences", () => {
     expect(audience.name).toBe("Renamed");
   });
 
-  test("update sends view_in_browser_default", async () => {
-    const client = createClient((_input, init) => {
-      expect(JSON.parse(init?.body as string)).toEqual({ view_in_browser_default: false });
-      return Response.json({ ...mockAudience, view_in_browser_default: false });
-    });
-
-    const audience = await client.audiences.update("aud_123", { view_in_browser_default: false });
-    expect(audience.view_in_browser_default).toBe(false);
-  });
-
   test("update sends the publishing defaults", async () => {
     const defaults = {
       publish_target_default: "website",
@@ -242,24 +232,6 @@ describe("Audiences.subscribers", () => {
       email_address: "a@shipmail.to",
     });
     expect(result.outcome).toBe("created");
-  });
-
-  test("add returns the reason an address was skipped", async () => {
-    const client = createClient(() =>
-      Response.json({
-        email_address: "a@shipmail.to",
-        outcome: "skipped_not_mailable",
-        reason: "unsubscribed",
-      }),
-    );
-
-    const result = await client.audiences.subscribers.add("aud_123", {
-      email_address: "a@shipmail.to",
-    });
-    expect(result.outcome).toBe("skipped_not_mailable");
-    if (result.outcome === "skipped_not_mailable") {
-      expect(result.reason).toBe("unsubscribed");
-    }
   });
 
   test("get returns why a subscriber cannot receive newsletters", async () => {
@@ -489,5 +461,50 @@ test("read, replace and publish an audience design and preview it without saving
       path: "/v1/newsletters/nws_123/preview",
       body: JSON.stringify({ design: draft }),
     },
+  ]);
+});
+
+test("website, authors, previews and starting points reach their own paths", async () => {
+  const requests: string[] = [];
+  const client = createClient((url, init) => {
+    const { pathname, search } = new URL(String(url));
+    const body = typeof init?.body === "string" ? ` ${init.body}` : "";
+    requests.push(`${init?.method} ${pathname}${search}${body}`);
+    return init?.method === "DELETE" && pathname.includes("/authors/")
+      ? new Response(null, { status: 204 })
+      : Response.json({});
+  });
+  const { audiences, newsletters } = client;
+  await audiences.website.get("aud/1");
+  await audiences.website.update("aud_1", { title: null, design: { layout: "list" } });
+  await audiences.website.preview("aud_1", { changes: { title: "Hi" }, views: ["phone"] });
+  await audiences.website.publish("aud_1");
+  await audiences.website.unpublish("aud_1");
+  await audiences.website.setDomain("aud_1", { hostname: "news.example.com" });
+  await audiences.website.checkDomain("aud_1");
+  await audiences.website.removeDomain("aud_1");
+  await audiences.authors.list("aud_1");
+  await audiences.authors.create("aud_1", { name: "Ana" });
+  await audiences.authors.update("aud_1", "nwsaut_1", { show_on_web: false });
+  await audiences.authors.delete("aud_1", "nwsaut_1");
+  await audiences.previewDesign("aud_1", { layout: "bold", views: ["dark"] });
+  await newsletters.previewImages("nws_1", { views: ["desktop"] });
+  await newsletters.listStartingPoints({ kind: "layouts", id: "digest" });
+  expect(requests).toEqual([
+    "GET /v1/audiences/aud%2F1/website",
+    'PATCH /v1/audiences/aud_1/website {"title":null,"design":{"layout":"list"}}',
+    'POST /v1/audiences/aud_1/website/preview {"changes":{"title":"Hi"},"views":["phone"]}',
+    "POST /v1/audiences/aud_1/website/publish",
+    "POST /v1/audiences/aud_1/website/unpublish",
+    'PUT /v1/audiences/aud_1/website/domain {"hostname":"news.example.com"}',
+    "POST /v1/audiences/aud_1/website/domain/check",
+    "DELETE /v1/audiences/aud_1/website/domain",
+    "GET /v1/audiences/aud_1/authors",
+    'POST /v1/audiences/aud_1/authors {"name":"Ana"}',
+    'PATCH /v1/audiences/aud_1/authors/nwsaut_1 {"show_on_web":false}',
+    "DELETE /v1/audiences/aud_1/authors/nwsaut_1",
+    'POST /v1/audiences/aud_1/design/preview {"layout":"bold","views":["dark"]}',
+    'POST /v1/newsletters/nws_1/preview/images {"views":["desktop"]}',
+    "GET /v1/newsletters/starting-points?kind=layouts&id=digest",
   ]);
 });

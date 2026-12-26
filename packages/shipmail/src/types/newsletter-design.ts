@@ -23,7 +23,10 @@ export type NewsletterDesign = {
   };
   readonly colors: Readonly<
     Record<"accent" | "text" | "muted" | "background" | "surface" | "border", DesignColor>
-  >;
+  > & {
+    /** A second brand color. A section, button or number can use it. */
+    readonly highlight?: DesignColor | undefined;
+  };
   readonly type: {
     readonly headingFont: NewsletterDesignFont;
     readonly bodyFont: NewsletterDesignFont;
@@ -42,7 +45,7 @@ export type NewsletterDesign = {
   };
   readonly components: {
     readonly buttonStyle: "filled" | "outline" | "pill";
-    readonly buttonColor: "accent" | "text";
+    readonly buttonColor: "accent" | "text" | "highlight";
     readonly dividerStyle: "solid" | "dashed" | "dotted";
     readonly imageCorners: DesignCorners;
     readonly linkUnderline: boolean;

@@ -73,6 +73,7 @@ shipmail mailboxes forwarding-remove mbx_123 fwd_123
 shipmail mailboxes rules mbx_123
 shipmail mailboxes app-passwords list mbx_123
 shipmail mailboxes app-passwords create mbx_123 --name "Desktop mail" --expires-at 2026-10-01T00:00:00Z
+shipmail mailboxes app-passwords create mbx_123 --name "Office printer" --expires-at none
 shipmail mailboxes app-passwords revoke mbx_123 appwd_123
 
 # Send email
@@ -149,6 +150,7 @@ SHIPMAIL_API_KEY=sm_live_review_... shipmail inbox security-review 550e8400-e29b
 shipmail inbox threads 550e8400-e29b-41d4-a716-446655440000 --attention-state needs_reply --after 2025-07-20T00:00:00Z --limit 50
 shipmail inbox thread 550e8400-e29b-41d4-a716-446655440000 thr_123
 shipmail inbox draft 550e8400-e29b-41d4-a716-446655440000 thr_123 --expected-version 7 --text "Thanks for the note"
+# Use --add-signature false on draft, compose-draft, update-draft or update-compose-draft to omit the signature for one message.
 # Read and approve content_sha256; later edits and stale drafts fail with 409 without delivery.
 shipmail inbox get-draft 550e8400-e29b-41d4-a716-446655440000 thr_123 drf_123
 shipmail inbox send-draft 550e8400-e29b-41d4-a716-446655440000 thr_123 drf_123 --expected-content-sha256 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef

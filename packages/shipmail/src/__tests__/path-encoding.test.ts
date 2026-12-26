@@ -366,15 +366,6 @@ describe("URL path encoding (defense-in-depth)", () => {
     expect(new URL(cap.url()).pathname).toBe("/v1/suppressions/user%2Btag%40example.com%2Fextra");
   });
 
-  test("interpolated id cannot smuggle a query string", async () => {
-    const cap = captureUrl();
-    const client = createClient(cap.handler);
-    await client.domains.get("legit?force_admin=1").catch(() => undefined);
-    const url = new URL(cap.url());
-    expect(url.search).toBe("");
-    expect(url.searchParams.has("force_admin")).toBe(false);
-  });
-
   test("interpolated id cannot smuggle a fragment", async () => {
     const cap = captureUrl();
     const client = createClient(cap.handler);

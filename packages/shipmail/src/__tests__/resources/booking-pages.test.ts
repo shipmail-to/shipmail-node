@@ -32,6 +32,8 @@ const mockPage: BookingPage = {
   buffer_minutes: 0,
   minimum_notice_minutes: 0,
   max_advance_days: 30,
+  zoom_cloud_recording: true,
+  zoom_meeting_summary: false,
   last_bookable_date: "2027-01-05",
   redirect_url: "https://example.com/thanks",
   conferencing_provider: "zoom",
@@ -98,6 +100,8 @@ describe("BookingPages", () => {
     expect(await client.bookingPages.duplicate("bkp_1")).toMatchObject({
       active: false,
       redirect_url: mockPage.redirect_url,
+      zoom_cloud_recording: true,
+      zoom_meeting_summary: false,
       last_bookable_date: mockPage.last_bookable_date,
     });
   });
@@ -125,6 +129,15 @@ describe("BookingPages", () => {
     });
     const page = await client.bookingPages.update("bkp_1", { conferencing_provider: null });
     expect(page.conferencing_provider).toBeNull();
+  });
+
+  test("updates both Zoom options including false", async () => {
+    const options = { zoom_cloud_recording: false, zoom_meeting_summary: true };
+    const client = createClient((_input, init) => {
+      expect(JSON.parse(init?.body as string)).toEqual(options);
+      return Response.json({ ...mockPage, ...options });
+    });
+    expect(await client.bookingPages.update("bkp_1", options)).toMatchObject(options);
   });
 
   test("update sends the whole questions list", async () => {

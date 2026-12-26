@@ -1,4 +1,9 @@
-import type { AutomationDefinition, NewsletterBlock, SegmentDefinition } from "shipmail";
+import type {
+  AutomationDefinition,
+  NewsletterBlock,
+  SegmentDefinition,
+  UpdateNewsletterWebsiteParams,
+} from "shipmail";
 import { z } from "zod";
 
 const text = z.string();
@@ -112,20 +117,56 @@ const visibility = z
     segment_rule: z.enum(["in", "not_in"]).optional(),
   })
   .optional();
+const background = z.enum(["surface", "accent", "highlight", "contrast"]).optional();
+const sideOrCenter = z.enum(["left", "center"]).optional();
 const depth = z.literal([2, 3]).optional();
 export const blockSchema = z.discriminatedUnion("type", [
   z.looseObject({
     type: z.literal("heading"),
     visibility,
+    background,
     cover: z.enum(["agentic", "saas", "playful", "developer"]).optional(),
+    cover_image_url: text.optional(),
     text,
     level: z.literal([1, 2, 3]).optional(),
+    size: z.enum(["small", "medium", "large", "xlarge"]).optional(),
+    align: align.optional(),
+    eyebrow: maybeText,
   }),
-  z.looseObject({ type: z.literal("paragraph"), visibility, body: text }),
-  z.looseObject({ type: z.literal("list"), visibility, ordered: flag, items: strings }),
+  z.looseObject({
+    type: z.literal("paragraph"),
+    visibility,
+    background,
+    body: text,
+    size: z.enum(["small", "large"]).optional(),
+    align: align.optional(),
+  }),
+  z.looseObject({
+    type: z.literal("hero"),
+    visibility,
+    background,
+    eyebrow: maybeText,
+    title: text,
+    body: maybeText,
+    image_url: maybeText,
+    alt: maybeText,
+    image_position: z.enum(["right", "below"]).optional(),
+    align: sideOrCenter,
+    button_label: maybeText,
+    button_url: maybeText,
+  }),
+  z.looseObject({
+    type: z.literal("stats"),
+    visibility,
+    background,
+    items: z.array(z.looseObject({ value: text, label: text })),
+    align: sideOrCenter,
+  }),
+  z.looseObject({ type: z.literal("list"), visibility, background, ordered: flag, items: strings }),
   z.looseObject({
     type: z.literal("callout"),
     visibility,
+    background,
     title: maybeText,
     body: text,
     variant: z.enum(["accent", "info", "warning", "success", "surface"]).optional(),
@@ -133,7 +174,8 @@ export const blockSchema = z.discriminatedUnion("type", [
   z.looseObject({
     type: z.literal("button"),
     visibility,
-    color_role: z.enum(["accent", "text"]).optional(),
+    background,
+    color_role: z.enum(["accent", "text", "highlight"]).optional(),
     label: text,
     url: text,
     align: align.optional(),
@@ -141,6 +183,7 @@ export const blockSchema = z.discriminatedUnion("type", [
   z.looseObject({
     type: z.literal("image"),
     visibility,
+    background,
     url: text,
     alt: text,
     align: align.optional(),
@@ -155,6 +198,7 @@ export const blockSchema = z.discriminatedUnion("type", [
   z.looseObject({
     type: z.literal("video"),
     visibility,
+    background,
     video_url: text,
     thumbnail_url: text,
     label: text,
@@ -162,6 +206,7 @@ export const blockSchema = z.discriminatedUnion("type", [
   z.looseObject({
     type: z.literal("columns"),
     visibility,
+    background,
     ratio: z.enum(["50-50", "33-67", "67-33"]).optional(),
     left: column,
     right: column,
@@ -169,6 +214,7 @@ export const blockSchema = z.discriminatedUnion("type", [
   z.looseObject({
     type: z.literal("link_card"),
     visibility,
+    background,
     url: text,
     title: maybeText,
     description: maybeText,
@@ -179,6 +225,7 @@ export const blockSchema = z.discriminatedUnion("type", [
   z.looseObject({
     type: z.literal("product"),
     visibility,
+    background,
     image_url: text,
     alt: text,
     name: text,
@@ -192,6 +239,7 @@ export const blockSchema = z.discriminatedUnion("type", [
   z.looseObject({
     type: z.literal("gallery"),
     visibility,
+    background,
     images: z.array(
       z.looseObject({ image_url: text, alt: text, caption: maybeText, url: maybeText }),
     ),
@@ -201,6 +249,7 @@ export const blockSchema = z.discriminatedUnion("type", [
   z.looseObject({
     type: z.literal("table"),
     visibility,
+    background,
     headers: strings,
     rows: z.array(strings),
     caption: maybeText,
@@ -211,6 +260,7 @@ export const blockSchema = z.discriminatedUnion("type", [
   z.looseObject({
     type: z.literal("table_of_contents"),
     visibility,
+    background,
     title: maybeText,
     depth,
     numbered: flag,
@@ -219,21 +269,153 @@ export const blockSchema = z.discriminatedUnion("type", [
   z.looseObject({
     type: z.literal("link_list"),
     visibility,
+    background,
     title: maybeText,
     items: z.array(z.looseObject({ label: text, url: text, description: maybeText })),
   }),
-  z.looseObject({ type: z.literal("quote"), visibility, body: text, cite: maybeText }),
-  z.looseObject({ type: z.literal("divider"), visibility }),
-  z.looseObject({ type: z.literal("spacer"), visibility, height: number.optional() }),
-  z.looseObject({ type: z.literal("code"), visibility, code: text }),
-  z.looseObject({ type: z.literal("event"), visibility, event_id: text }),
+  z.looseObject({
+    type: z.literal("quote"),
+    visibility,
+    background,
+    body: text,
+    cite: maybeText,
+    variant: z.enum(["bar", "large"]).optional(),
+  }),
+  z.looseObject({ type: z.literal("divider"), visibility, background }),
+  z.looseObject({ type: z.literal("spacer"), visibility, background, height: number.optional() }),
+  z.looseObject({ type: z.literal("code"), visibility, background, code: text }),
+  z.looseObject({ type: z.literal("event"), visibility, background, event_id: text }),
   z.looseObject({
     type: z.literal("poll"),
     visibility,
+    background,
     question: text,
     answers: strings,
     allow_comments: flag,
     show_results: flag,
   }),
-  z.looseObject({ type: z.literal("custom_html"), visibility, html: text }),
+  z.looseObject({ type: z.literal("custom_html"), visibility, background, html: text }),
 ]) satisfies z.ZodType<NewsletterBlock>;
+
+const font = z
+  .enum([
+    "system",
+    "host-grotesk",
+    "inter",
+    "geist",
+    "instrument-sans",
+    "source-serif",
+    "newsreader",
+    "lora",
+    "fraunces",
+    "jetbrains-mono",
+  ])
+  .optional();
+export const websiteChangesSchema = z.looseObject({
+  slug: text.optional(),
+  title: maybeText,
+  description: maybeText,
+  author: z
+    .looseObject({
+      name: maybeText,
+      photo_url: maybeText,
+      bio: maybeText,
+      links: z
+        .array(
+          z.looseObject({
+            platform: z.enum([
+              "website",
+              "x",
+              "linkedin",
+              "instagram",
+              "youtube",
+              "bluesky",
+              "threads",
+              "tiktok",
+              "github",
+              "mastodon",
+              "substack",
+              "medium",
+            ]),
+            url: text,
+            label: text.optional(),
+          }),
+        )
+        .optional(),
+    })
+    .optional(),
+  language: z
+    .enum([
+      "en",
+      "fr",
+      "es",
+      "de",
+      "it",
+      "pt",
+      "nl",
+      "sv",
+      "da",
+      "nb",
+      "fi",
+      "pl",
+      "cs",
+      "ro",
+      "hu",
+      "tr",
+      "el",
+      "ru",
+      "uk",
+      "ar",
+      "he",
+      "hi",
+      "ja",
+      "ko",
+      "zh",
+    ])
+    .nullish(),
+  analytics: z
+    .looseObject({
+      provider: z.enum([
+        "google_analytics",
+        "plausible",
+        "fathom",
+        "umami",
+        "simple_analytics",
+        "meta_pixel",
+      ]),
+      id: maybeText,
+    })
+    .nullish(),
+  pinned_newsletter_id: maybeText,
+  design: z
+    .looseObject({
+      accent: text.optional(),
+      background: text.optional(),
+      heading_font: font,
+      body_font: font,
+      heading_size: z.enum(["large", "medium", "small"]).optional(),
+      heading_weight: z.enum(["regular", "semibold", "bold"]).optional(),
+      heading_color: z.enum(["text", "muted", "accent"]).optional(),
+      corners: z.enum(["round", "soft", "square"]).optional(),
+      width: z.enum(["narrow", "wide"]).optional(),
+      layout: z.enum(["cards", "list", "posts"]).optional(),
+      color_mode: z.enum(["auto", "light", "dark"]).optional(),
+      dark_background: text.nullable().optional(),
+      dark_accent: text.nullable().optional(),
+      reader_mode_switch: flag,
+      header_style: z.enum(["logo-and-title", "logo-only"]).optional(),
+      nav_archive: flag,
+      nav_about: flag,
+      nav_rss: flag,
+      logo_url: text.nullable().optional(),
+      show_author_card: flag,
+      show_signup: flag,
+      signup_note: text.optional(),
+      show_signup_note: flag,
+      about_url: text.nullable().optional(),
+      footer_text: text.optional(),
+      footer_rss: flag,
+      show_shipmail_badge: flag,
+    })
+    .optional(),
+}) satisfies z.ZodType<UpdateNewsletterWebsiteParams>;

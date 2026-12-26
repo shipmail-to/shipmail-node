@@ -53,7 +53,8 @@ export type NewsletterDomain = {
   readonly domain_name: string;
   readonly from_local_part: string;
   readonly from_address: string;
-  readonly mail_from_domain: string;
+  // Null when the newsletter sends from the hosted main domain.
+  readonly mail_from_domain: string | null;
   readonly reply_to_address: string | null;
   readonly status: NewsletterDomainStatus;
   readonly dkim_status: NewsletterDomainRecordStatus;
@@ -80,8 +81,9 @@ export type NewsletterDomainDnsRecord = {
 export type CreateNewsletterDomainParams = {
   // The domain you own, e.g. "example.com".
   readonly root_domain: string;
-  // A label under root_domain ("news", the default) or the full name ("news.example.com").
-  readonly subdomain?: string | undefined;
+  // A label under root_domain ("news", the default), the full name ("news.example.com"),
+  // or null to send from root_domain itself.
+  readonly subdomain?: string | null | undefined;
   // The part before @ in the From address. Defaults to "updates".
   readonly from_local_part?: string | undefined;
   readonly reply_to_address: string;
@@ -130,6 +132,10 @@ export type Newsletter = {
   readonly styling_mode: NewsletterStylingMode;
   /** Listed as Atom categories in the audience's feed and as topics on its newsletter website. */
   readonly topics: readonly string[];
+  /** The audience author the issue is by. Null shows the website's own author. */
+  readonly author_id: string | null;
+  /** What Shipmail takes out of the custom HTML before it sends. Not in list responses. */
+  readonly removed_html?: readonly string[] | undefined;
   readonly track_engagement: boolean;
   readonly add_utm_tags: boolean;
   readonly opened_count: number | null;
@@ -218,6 +224,8 @@ export type NewsletterPreview = {
     readonly kind: string;
     readonly severity: "fail" | "warn";
     readonly message: string;
+    /** What Shipmail takes out of the custom HTML, for `unsupported_html_removed`. */
+    readonly removed?: readonly string[] | undefined;
   }[];
   readonly url_breakdown: NewsletterUrlBreakdown;
 };
@@ -314,6 +322,10 @@ export type CreateNewsletterParams = {
   readonly blocks?: readonly NewsletterBlock[] | undefined;
   /** The body as Markdown, converted to blocks on the server. Use instead of blocks or body_html. */
   readonly content_markdown?: string | undefined;
+  /**
+   * 6, also when omitted, is the default pace: at least 500 emails an hour. Any other value spreads
+   * the send over up to that many hours.
+   */
   readonly send_window_hours?: number | undefined;
   /** `public` lists an `email_and_website` issue on the audience's newsletter website and feed. */
   readonly archive_visibility?: NewsletterArchiveVisibility | undefined;
@@ -343,6 +355,8 @@ export type CreateNewsletterParams = {
    * update, `[]` removes them, and an update with only `topics` works in any status.
    */
   readonly topics?: readonly string[] | undefined;
+  /** An author of the audience. Null shows the website's own author. */
+  readonly author_id?: string | null | undefined;
 };
 
 export type UpdateNewsletterParams = Partial<CreateNewsletterParams>;
@@ -385,6 +399,10 @@ export type CreateNewsletterFromChangelogParams = {
         readonly body?: string | null | undefined;
       }
     | undefined;
+  /**
+   * 6, also when omitted, is the default pace: at least 500 emails an hour. Any other value spreads
+   * the send over up to that many hours.
+   */
   readonly send_window_hours?: number | undefined;
   /** `public` lists an `email_and_website` issue on the audience's newsletter website and feed. */
   readonly archive_visibility?: NewsletterArchiveVisibility | undefined;
@@ -573,7 +591,14 @@ export type NewsletterBlockVisibility = {
   readonly segment_rule?: NewsletterBlockSegmentRule | undefined;
 };
 
+/**
+ * Colors the block's section across the email. Consecutive blocks with the same background share
+ * one section. `contrast` swaps the text and background colors. Ignored in plain styling.
+ */
+export type NewsletterBlockBackground = "surface" | "accent" | "highlight" | "contrast";
+
 export type NewsletterBlock = NewsletterBlockContent & {
+  readonly background?: NewsletterBlockBackground | undefined;
   readonly visibility?: NewsletterBlockVisibility | undefined;
 };
 
@@ -583,8 +608,46 @@ type NewsletterBlockContent =
       readonly cover?: "agentic" | "saas" | "playful" | "developer" | undefined;
       readonly text: string;
       readonly level?: 1 | 2 | 3 | undefined;
+      /** An HTTPS picture in place of the cover's illustration. Requires cover. */
+      readonly cover_image_url?: string | undefined;
+      /** Display size, apart from the level. Not with cover. */
+      readonly size?: "small" | "medium" | "large" | "xlarge" | undefined;
+      /** Not with cover. */
+      readonly align?: NewsletterButtonAlign | undefined;
+      /** A short line above the heading, up to 80 characters. Not with cover. */
+      readonly eyebrow?: string | null | undefined;
     }
-  | { readonly type: "paragraph"; readonly body: string }
+  | {
+      readonly type: "paragraph";
+      readonly body: string;
+      readonly size?: "small" | "large" | undefined;
+      readonly align?: NewsletterButtonAlign | undefined;
+    }
+  | {
+      readonly type: "hero";
+      /** A short line above the title, up to 80 characters. */
+      readonly eyebrow?: string | null | undefined;
+      /** Up to 200 characters. */
+      readonly title: string;
+      readonly body?: string | null | undefined;
+      readonly image_url?: string | null | undefined;
+      readonly alt?: string | null | undefined;
+      /** Defaults to right. */
+      readonly image_position?: "right" | "below" | undefined;
+      /** Defaults to left. */
+      readonly align?: "left" | "center" | undefined;
+      /** Requires button_url. */
+      readonly button_label?: string | null | undefined;
+      /** Requires button_label. */
+      readonly button_url?: string | null | undefined;
+    }
+  | {
+      readonly type: "stats";
+      /** 2–4 numbers. A value has up to 12 characters, a label up to 80. */
+      readonly items: readonly { readonly value: string; readonly label: string }[];
+      /** Defaults to center. */
+      readonly align?: "left" | "center" | undefined;
+    }
   | {
       readonly type: "list";
       readonly ordered?: boolean | undefined;
@@ -598,7 +661,7 @@ type NewsletterBlockContent =
     }
   | {
       readonly type: "button";
-      readonly color_role?: "accent" | "text" | undefined;
+      readonly color_role?: "accent" | "text" | "highlight" | undefined;
       readonly label: string;
       readonly url: string;
       readonly align?: NewsletterButtonAlign | undefined;
@@ -719,7 +782,13 @@ type NewsletterBlockContent =
         readonly description?: string | null | undefined;
       }[];
     }
-  | { readonly type: "quote"; readonly body: string; readonly cite?: string | null | undefined }
+  | {
+      readonly type: "quote";
+      readonly body: string;
+      readonly cite?: string | null | undefined;
+      /** `large` shows the quote as a centered statement. */
+      readonly variant?: "bar" | "large" | undefined;
+    }
   | { readonly type: "divider" }
   | { readonly type: "spacer"; readonly height?: number | undefined }
   | { readonly type: "code"; readonly code: string }

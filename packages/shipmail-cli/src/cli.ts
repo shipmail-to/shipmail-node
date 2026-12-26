@@ -6,6 +6,7 @@ import {
   copyFile,
   link,
   lstat,
+  mkdir,
   mkdtemp,
   open,
   readFile,
@@ -67,7 +68,11 @@ import {
   type NewsletterAssetUpload,
   type NewsletterBlock,
   type NewsletterDesign,
+  type NewsletterDesignPresetId,
   type NewsletterFlowVersion,
+  type NewsletterImageView,
+  type NewsletterPreviewImage,
+  type NewsletterStartingPointKind,
   type PreviewNewsletterParams,
   QuotaExceededError,
   RateLimitError,
@@ -88,7 +93,9 @@ import {
   type UpdateCalendarEventParams,
   type UpdateInboxThreadAttentionParams,
   type UpdateMailboxDeliveryRoutingParams,
+  type UpdateNewsletterAuthorParams,
   type UpdateNewsletterParams,
+  type UpdateNewsletterWebsiteParams,
   type UpdateScheduledMessageParams,
   type UpdateTemplateParams,
   type UpdateWebhookParams,
@@ -107,7 +114,7 @@ import {
   runCommand,
   type StoredLogin,
 } from "./credentials";
-import { automationSchema, blockSchema, segmentSchema } from "./json-input";
+import { automationSchema, blockSchema, segmentSchema, websiteChangesSchema } from "./json-input";
 import { isJsonObject, isMessageMetadata, isVerificationCode } from "./message-input";
 import {
   login,
@@ -282,6 +289,11 @@ function cancelIfRepliedParam(options: ParsedArgs["options"]): {
 } {
   const value = getBoolean(options, "cancel-if-replied");
   return value === undefined ? {} : { cancel_if_replied: value };
+}
+
+function draftSignatureParam(options: ParsedArgs["options"]): { add_signature?: boolean } {
+  const value = getBoolean(options, "add-signature");
+  return value === undefined ? {} : { add_signature: value };
 }
 
 function quoteHistoryParam(options: ParsedArgs["options"]): { quote_history?: boolean } {
@@ -946,7 +958,13 @@ async function newsletterCreateParams(
     ...(view_in_browser !== undefined ? { view_in_browser } : {}),
     ...subjectTest,
     ...topicsParams(options),
+    ...authorParam(options),
   };
+}
+
+function authorParam(options: ParsedArgs["options"]): { readonly author_id?: string | null } {
+  const author_id = getNullableString(options, "author-id");
+  return author_id === undefined ? {} : { author_id };
 }
 
 function topicsParams(options: ParsedArgs["options"]): { readonly topics?: readonly string[] } {
@@ -1030,6 +1048,7 @@ async function newsletterUpdateParams(
     ...(view_in_browser !== undefined ? { view_in_browser } : {}),
     ...subjectTestParams(options),
     ...topicsParams(options),
+    ...authorParam(options),
   };
 
   if (Object.keys(params).length === 0) {
@@ -1198,7 +1217,7 @@ Usage:
   shipmail mailboxes import-restore <id> <import-id> --file-id impf_...
   shipmail mailboxes import-stop-sync <id> <import-id>
   shipmail mailboxes app-passwords list <id>
-  shipmail mailboxes app-passwords create <id> --name "Desktop mail" [--expires-at 2026-10-01T00:00:00Z] [--allowed-cidr 203.0.113.0/24]
+  shipmail mailboxes app-passwords create <id> --name "Desktop mail" [--expires-at 2026-10-01T00:00:00Z|none] [--allowed-cidr 203.0.113.0/24]
   shipmail mailboxes app-passwords revoke <id> <app-password-id>
   shipmail mailboxes folders <id>
   shipmail mailboxes identities <id>
@@ -1232,14 +1251,14 @@ Usage:
   During an index rebuild, inbox list can report search_index_incomplete with --search, --from, --to, or --subject.
   shipmail inbox thread <mailbox-id> <thread-id>
   shipmail inbox thread-attention <mailbox-id> <thread-id> (--done true | --track-reply true | --follow-up-at ISO|null) --expected-version 3, or --assign-to mem_...|null alone
-  shipmail inbox draft <mailbox-id> <thread-id> --expected-version 3 (--text "Hello" | --html "<p>Hello</p>") [--reply-mode reply_all] [--quote-history [true|false]] [--attach file ...] [--staged-attachment-id sat_...]  (answers in the conversation; --quote-history quotes the earlier message at send)
-  shipmail inbox compose-draft <mailbox-id> --to user@example.com [--cc ...] [--bcc ...] [--subject "Hi"] (--text "Hello" | --html "<p>Hello</p>") [--attach file ...] [--staged-attachment-id sat_...] [--idempotency-key key]  (saves a new message to Drafts; never sends)
+  shipmail inbox draft <mailbox-id> <thread-id> --expected-version 3 (--text "Hello" | --html "<p>Hello</p>") [--add-signature true|false] [--reply-mode reply_all] [--quote-history [true|false]] [--attach file ...] [--staged-attachment-id sat_...]  (answers in the conversation; --quote-history quotes the earlier message at send)
+  shipmail inbox compose-draft <mailbox-id> --to user@example.com [--add-signature true|false] [--cc ...] [--bcc ...] [--subject "Hi"] (--text "Hello" | --html "<p>Hello</p>") [--attach file ...] [--staged-attachment-id sat_...] [--idempotency-key key]  (saves a new message to Drafts; never sends)
   shipmail inbox get-compose-draft <mailbox-id> <draft-id>
-  shipmail inbox update-compose-draft <mailbox-id> <draft-id> [--to ...] [--cc ...] [--bcc ...] [--subject "Hi"] [--text "Hello" | --html "<p>Hello</p>"] [--keep-attachment id ...] [--attach file ...] [--staged-attachment-id sat_...] [--clear-attachments]  (corrects a saved draft; never sends)
+  shipmail inbox update-compose-draft <mailbox-id> <draft-id> [--add-signature true|false] [--to ...] [--cc ...] [--bcc ...] [--subject "Hi"] [--text "Hello" | --html "<p>Hello</p>"] [--keep-attachment id ...] [--attach file ...] [--staged-attachment-id sat_...] [--clear-attachments]  (corrects a saved draft; never sends)
   shipmail inbox delete-compose-draft <mailbox-id> <draft-id>
   shipmail inbox drafts <mailbox-id> <thread-id>
   shipmail inbox get-draft <mailbox-id> <thread-id> <draft-id>
-  shipmail inbox update-draft <mailbox-id> <thread-id> <draft-id> [--text "Hello" | --html "<p>Hello</p>"] [--keep-attachment id ...] [--attach file ...] [--staged-attachment-id sat_...] [--clear-attachments] [--quote-history true|false]  (the new body replaces the old one)
+  shipmail inbox update-draft <mailbox-id> <thread-id> <draft-id> [--add-signature true|false] [--text "Hello" | --html "<p>Hello</p>"] [--keep-attachment id ...] [--attach file ...] [--staged-attachment-id sat_...] [--clear-attachments] [--quote-history true|false]  (the new body replaces the old one)
   shipmail inbox delete-draft <mailbox-id> <thread-id> <draft-id>
   shipmail inbox send-draft <mailbox-id> <thread-id> <draft-id> [--expected-content-sha256 hash] [--archive]
   shipmail inbox reply-message <mailbox-id> <message-id> --to user@example.com [--attach <file> ...] [--staged-attachment-id <id> ...] [--cc ...] [--bcc ...] (--text "Hello" | --html "<p>Hello</p>") [--track-reply true|false] [--add-signature] [--archive]
@@ -1315,10 +1334,12 @@ Usage:
     --name "July changelog" \\
     --subject "What shipped in July" \\
     --blocks @blocks.json | --markdown @issue.md \\
-    [--feed-entry-url https://example.com/post] [--styling-mode styled|plain] [--track-engagement true|false] [--add-utm-tags true|false] [--publish-target email_and_website|email|website] [--view-in-browser true|false] [--topics Databases,Observability]
+    [--feed-entry-url https://example.com/post] [--styling-mode styled|plain] [--track-engagement true|false] [--add-utm-tags true|false] [--publish-target email_and_website|email|website] [--view-in-browser true|false] [--topics Databases,Observability] [--author-id author_123|none]
   shipmail newsletters duplicate <id>
-  shipmail newsletters update nws_789 --subject "Updated subject" [--blocks @blocks-v2.json | --markdown @issue.md] [--topics Databases,Observability | --clear-topics] [--feed-entry-url https://example.com/post] [--styling-mode styled|plain] [--track-engagement true|false] [--add-utm-tags true|false] [--view-in-browser true|false] [--subject-b "Second subject" | --clear-subject-b] [--subject-test-percent 1..25] [--subject-test-hours 1..72]
+  shipmail newsletters update nws_789 --subject "Updated subject" [--blocks @blocks-v2.json | --markdown @issue.md] [--topics Databases,Observability | --clear-topics] [--author-id author_123|none] [--feed-entry-url https://example.com/post] [--styling-mode styled|plain] [--track-engagement true|false] [--add-utm-tags true|false] [--view-in-browser true|false] [--subject-b "Second subject" | --clear-subject-b] [--subject-test-percent 1..25] [--subject-test-hours 1..72]
   shipmail newsletters preview <id> [--subscriber-id audmem_123] [--design JSON|@design.json]
+  shipmail newsletters preview-images <id> [--views desktop,phone,dark] [--design JSON|@design.json] [--output-dir .]  (saves pictures of the email, by default desktop only)
+  shipmail newsletters starting-points designs|layouts|templates|sections [<starting-point-id>] [--audience-id aud_123] [--cover agentic|saas|playful|developer] [--language en|fr|es]  (an id returns the blocks or the design to start from)
   shipmail newsletters recipients list <id> [--status pending|retrying|sending|sent|delivered|bounced|complained|failed|skipped|unsubscribed] [--reason opted_out|suppressed|never_email|undeliverable_domain|dormant|last_chance_waiting|no_longer_eligible|cancelled|content_in_review|email_removed|condition_not_met|topic|frequency|skipped_other|bounced|complained|unsubscribed|send_failed] [--limit 25] [--cursor cur]
   shipmail newsletters recipients by-email <id> <email>
   shipmail newsletters preflight <id>
@@ -1354,7 +1375,7 @@ Usage:
   shipmail newsletter-flows stop-run <id> <run-id>
   shipmail newsletter-domains list [--limit 25] [--cursor cur]
   shipmail newsletter-domains get <id>
-  shipmail newsletter-domains create --root-domain example.com --reply-to-address hello@example.com [--subdomain news] [--from-local-part updates] [--reply-to-name "Acme"]
+  shipmail newsletter-domains create --root-domain example.com --reply-to-address hello@example.com [--subdomain news | --main-domain] [--from-local-part updates] [--reply-to-name "Acme"]
   shipmail newsletter-domains verify <id>
   shipmail newsletter-domains delete <id>
   shipmail audiences list [--limit 25] [--cursor cur]
@@ -1362,7 +1383,20 @@ Usage:
   shipmail audiences get <id>
   shipmail audiences design get <audience-id>
   shipmail audiences design update <audience-id> --design JSON|@design.json
+  shipmail audiences design preview <audience-id> [--design JSON|@design.json] [--layout classic|modern|editorial|brutalist|minimal|bold] [--views desktop,phone,dark] [--output-dir .]  (shows a design on a sample email and saves nothing; --views also saves pictures)
   shipmail audiences design publish <audience-id> --design JSON|@approved-design.json
+  shipmail audiences website get <audience-id>
+  shipmail audiences website update <audience-id> --changes JSON|@changes.json  (readers of a published website see the change at once)
+  shipmail audiences website preview <audience-id> [--changes JSON|@changes.json] [--views desktop,phone,dark] [--output-dir .]  (a page with the change that opens for 1 hour; saves nothing)
+  shipmail audiences website publish <audience-id>
+  shipmail audiences website unpublish <audience-id>
+  shipmail audiences website domain set <audience-id> <hostname>
+  shipmail audiences website domain check <audience-id>
+  shipmail audiences website domain remove <audience-id>
+  shipmail audiences authors list <audience-id>
+  shipmail audiences authors create <audience-id> --name "Jane Doe" [--photo-url https://...|none] [--show-in-email true|false] [--show-on-web true|false] [--reply-to-mailbox-id mbx_123|none]
+  shipmail audiences authors update <audience-id> <author-id> [same flags as create]
+  shipmail audiences authors delete <audience-id> <author-id>
   shipmail audiences update <id> [--name "..."] [--description "..."] [--view-in-browser-default true|false] [--track-engagement-default true|false] [--publish-target-default email_and_website|email|website] [--add-utm-tags-default true|false] [--feed-entry-url-default <url|null>] [--cleanup true|false] [--cleanup-ignored-issues 2..100] [--cleanup-inactive-days 30..3650] [--cleanup-send-last-chance true|false] [--confirmation-email-copy <JSON|@file|null>] [--last-chance-email-copy <JSON|@file|null>]
   shipmail audiences delete <id>
   shipmail audiences feed get <audience-id>
@@ -1413,12 +1447,12 @@ Usage:
   shipmail booking-settings update [--accent "#2563eb"] [--corners round|soft|square] [--show-badge true|false] [--embed-site example.com ... | --clear-embed-sites]
   shipmail bookings list [--booking-page-id <id>] [--status confirmed|cancelled] [--from <timestamp>] [--to <timestamp>] [--limit 25] [--cursor <cursor>]
   shipmail booking-pages list [--limit 25] [--cursor cur]
-  shipmail booking-pages create [--last-bookable-date YYYY-MM-DD] [--redirect-url https://example.com/thanks] --name "Intro" --mailbox hello@example.com --slug intro --duration-minutes 30 --availability-days 1,2,3,4,5 --window-start-minutes 540 --window-end-minutes 1020 --timezone America/New_York [--lock-timezone true] [--conferencing-provider zoom|google_meet] [--notify-host true|false] [--additional-attendees email,email|none] [--require-email-verification true|false] [--questions JSON|@file] [--duration-options 15,30,60] [--weekly-hours JSON|@file] [--date-overrides JSON|@file] [--max-bookings-per-day 4] [--max-bookings-per-week 12] [--reminder-minutes-before 60,1440] [--follow-up-minutes-after 60|1440 --follow-up-message "..."|@file]
+  shipmail booking-pages create [--zoom-cloud-recording true|false] [--zoom-meeting-summary true|false] [--last-bookable-date YYYY-MM-DD] [--redirect-url https://example.com/thanks] --name "Intro" --mailbox hello@example.com --slug intro --duration-minutes 30 --availability-days 1,2,3,4,5 --window-start-minutes 540 --window-end-minutes 1020 --timezone America/New_York [--lock-timezone true] [--conferencing-provider zoom|google_meet] [--notify-host true|false] [--additional-attendees email,email|none] [--require-email-verification true|false] [--questions JSON|@file] [--duration-options 15,30,60] [--weekly-hours JSON|@file] [--date-overrides JSON|@file] [--max-bookings-per-day 4] [--max-bookings-per-week 12] [--reminder-minutes-before 60,1440] [--follow-up-minutes-after 60|1440 --follow-up-message "..."|@file]
   shipmail booking-pages create --name "Consult" --mailbox hello@example.com --slug consult --duration-minutes 30 --timezone Europe/Lisbon --weekly-hours '[{"day":1,"start_minutes":540,"end_minutes":720},{"day":1,"start_minutes":780,"end_minutes":1020}]'
   shipmail booking-pages get <id>
-  shipmail booking-pages duplicate <id> [--name "..."] [--slug copy] [--last-bookable-date YYYY-MM-DD|none] [--redirect-url https://example.com/thanks|none]
+  shipmail booking-pages duplicate <id> [--name "..."] [--slug copy] [--zoom-cloud-recording true|false] [--zoom-meeting-summary true|false] [--last-bookable-date YYYY-MM-DD|none] [--redirect-url https://example.com/thanks|none]
   shipmail booking-pages slots <id> [--from 2026-11-09T00:00:00Z] [--to 2026-11-16T00:00:00Z] [--duration 60]
-  shipmail booking-pages update <id> [--last-bookable-date YYYY-MM-DD|none] [--redirect-url https://example.com/thanks|none] [--name "..."] [--lock-timezone true|false] [--conferencing-provider zoom|google_meet|none] [--active false] [--notify-host true|false] [--additional-attendees email,email|none] [--require-email-verification true|false] [--questions JSON|@file] [--duration-options 15,30,60|none] [--weekly-hours JSON|@file] [--date-overrides JSON|@file] [--max-bookings-per-day 4|none] [--max-bookings-per-week 12|none] [--reminder-minutes-before 60,1440|none] [--follow-up-minutes-after 60|1440|none] [--follow-up-message "..."|@file|none]
+  shipmail booking-pages update <id> [--zoom-cloud-recording true|false] [--zoom-meeting-summary true|false] [--last-bookable-date YYYY-MM-DD|none] [--redirect-url https://example.com/thanks|none] [--name "..."] [--lock-timezone true|false] [--conferencing-provider zoom|google_meet|none] [--active false] [--notify-host true|false] [--additional-attendees email,email|none] [--require-email-verification true|false] [--questions JSON|@file] [--duration-options 15,30,60|none] [--weekly-hours JSON|@file] [--date-overrides JSON|@file] [--max-bookings-per-day 4|none] [--max-bookings-per-week 12|none] [--reminder-minutes-before 60,1440|none] [--follow-up-minutes-after 60|1440|none] [--follow-up-message "..."|@file|none]
   shipmail booking-pages delete <id>
   shipmail booking-links list [--status open|booked|expired|revoked] [--limit 25] [--cursor cur]
   shipmail booking-links create --name "Call with Sam" --mailbox hello@example.com --duration-minutes 30 --timezone Europe/Lisbon --range 2026-11-02T09:00:00Z/2026-11-02T12:00:00Z [--range ...] [--source-page bkp_...] [--prefill JSON|@file] [--metadata JSON|@file] [--max-bookings 1|unlimited] [--expires-at 2026-11-10T00:00:00Z]
@@ -2256,11 +2290,11 @@ async function runMailboxes(
       return;
     }
     if (command === "create") {
-      const expiresAt = getString(parsed.options, "expires-at");
+      const expiresAt = getNullableString(parsed.options, "expires-at");
       const allowedCidrs = getStringList(parsed.options, "allowed-cidr");
       const params: CreateMailboxAppPasswordParams = {
         name: getRequiredString(parsed.options, "name"),
-        ...(expiresAt ? { expires_at: expiresAt } : {}),
+        ...(expiresAt !== undefined ? { expires_at: expiresAt } : {}),
         ...(allowedCidrs.length > 0 ? { allowed_cidrs: allowedCidrs } : {}),
       };
       writeJson(out, await client.mailboxes.createAppPassword(mailboxId, params));
@@ -2628,6 +2662,7 @@ async function runInbox(client: ShipmailClient, parsed: ParsedArgs, out: Output)
       out,
       await client.mailboxes.createInboxReplyDraft(mailboxId, threadId, {
         expected_version: expectedVersion,
+        ...draftSignatureParam(parsed.options),
         ...(text ? { text } : {}),
         ...(html ? { html } : {}),
         ...withStagedIds(parsed.options, attachedIds),
@@ -2658,6 +2693,7 @@ async function runInbox(client: ShipmailClient, parsed: ParsedArgs, out: Output)
           ...(cc.length > 0 ? { cc } : {}),
           ...(bcc.length > 0 ? { bcc } : {}),
           ...(subject !== undefined ? { subject } : {}),
+          ...draftSignatureParam(parsed.options),
           ...(text ? { text } : {}),
           ...(html ? { html } : {}),
           ...withStagedIds(parsed.options, attachedIds),
@@ -2701,6 +2737,7 @@ async function runInbox(client: ShipmailClient, parsed: ParsedArgs, out: Output)
       ...(cc.length > 0 ? { cc } : {}),
       ...(bcc.length > 0 ? { bcc } : {}),
       ...(subject !== undefined ? { subject } : {}),
+      ...draftSignatureParam(parsed.options),
       ...(text ? { text } : {}),
       ...(html ? { html } : {}),
       ...draftAttachmentsParam(parsed.options, attachedIds),
@@ -2743,12 +2780,21 @@ async function runInbox(client: ShipmailClient, parsed: ParsedArgs, out: Output)
       await stageAttachOption(client, mailboxId, parsed.options),
     );
     const quoteHistory = quoteHistoryParam(parsed.options);
-    if (!text && !html && !attachments.attachments && quoteHistory.quote_history === undefined) {
-      throw new CliUsageError("Provide --text, --html, --quote-history or a draft file option.");
+    if (
+      !text &&
+      !html &&
+      !attachments.attachments &&
+      quoteHistory.quote_history === undefined &&
+      draftSignatureParam(parsed.options).add_signature === undefined
+    ) {
+      throw new CliUsageError(
+        "Provide --text, --html, --add-signature, --quote-history or a draft file option.",
+      );
     }
     writeJson(
       out,
       await client.mailboxes.updateInboxReplyDraft(mailboxId, threadId, draftId, {
+        ...draftSignatureParam(parsed.options),
         ...(text ? { text } : {}),
         ...(html ? { html } : {}),
         ...attachments,
@@ -4272,6 +4318,149 @@ async function readNewsletterDesign(value: string): Promise<NewsletterDesign> {
   return design;
 }
 
+const DESIGN_PRESETS = [
+  "classic",
+  "modern",
+  "editorial",
+  "brutalist",
+  "minimal",
+  "bold",
+] as const satisfies readonly NewsletterDesignPresetId[];
+const PREVIEW_VIEWS = [
+  "desktop",
+  "phone",
+  "dark",
+] as const satisfies readonly NewsletterImageView[];
+
+function previewViews(options: ParsedArgs["options"]): NewsletterImageView[] | undefined {
+  return getEnumList(options, "views", PREVIEW_VIEWS);
+}
+
+async function savePreviewImages(
+  images: readonly NewsletterPreviewImage[],
+  name: string,
+  options: ParsedArgs["options"],
+): Promise<(Omit<NewsletterPreviewImage, "data"> & { readonly path: string })[]> {
+  if (images.length === 0) return [];
+  const directory = getString(options, "output-dir") ?? processCwd();
+  await mkdir(directory, { recursive: true });
+  const saved = [];
+  for (const { data, ...image } of images) {
+    const part = image.parts > 1 ? `-${image.part}` : "";
+    const extension = image.mime_type === "image/png" ? "png" : "jpg";
+    const path = join(directory, `${name}-${image.view}${part}.${extension}`);
+    await saveFilesDownload(path, Buffer.from(data, "base64"), true);
+    saved.push({ ...image, path });
+  }
+  return saved;
+}
+
+async function websiteChanges(value: string): Promise<UpdateNewsletterWebsiteParams> {
+  const changes = await readJsonInput(value);
+  assertJsonShape(
+    websiteChangesSchema,
+    changes,
+    "--changes",
+    "--changes must be a JSON object with the website fields to change, such as title, author or design.",
+  );
+  return changes;
+}
+
+async function runAudienceWebsite(
+  client: ShipmailClient,
+  parsed: ParsedArgs,
+  out: Output,
+): Promise<void> {
+  const { website } = client.audiences;
+  const subcommand = parsed.positional[2];
+  if (subcommand === "domain") {
+    const action = parsed.positional[3];
+    const id = requirePositional(parsed.positional, 4, "audience id");
+    if (action === "set") {
+      const hostname = requirePositional(parsed.positional, 5, "hostname");
+      writeJson(out, await website.setDomain(id, { hostname }));
+    } else if (action === "check") {
+      writeJson(out, await website.checkDomain(id));
+    } else if (action === "remove") {
+      writeJson(out, await website.removeDomain(id));
+    } else {
+      throw new CliUsageError("Unknown audiences website domain command.");
+    }
+    return;
+  }
+  const id = requirePositional(parsed.positional, 3, "audience id");
+  if (subcommand === "get") {
+    writeJson(out, await website.get(id));
+  } else if (subcommand === "update") {
+    const changes = await websiteChanges(getRequiredString(parsed.options, "changes"));
+    writeJson(out, await website.update(id, changes));
+  } else if (subcommand === "preview") {
+    const changesInput = getString(parsed.options, "changes");
+    const views = previewViews(parsed.options);
+    const preview = await website.preview(id, {
+      ...(changesInput !== undefined ? { changes: await websiteChanges(changesInput) } : {}),
+      ...(views !== undefined ? { views } : {}),
+    });
+    const images = await savePreviewImages(preview.images, `${id}-website`, parsed.options);
+    writeJson(out, { ...preview, images });
+  } else if (subcommand === "publish") {
+    writeJson(out, await website.publish(id));
+  } else if (subcommand === "unpublish") {
+    writeJson(out, await website.unpublish(id));
+  } else {
+    throw new CliUsageError("Unknown audiences website command.");
+  }
+}
+
+function authorFields(options: ParsedArgs["options"]): UpdateNewsletterAuthorParams {
+  const name = getString(options, "name");
+  const photo_url = getNullableString(options, "photo-url");
+  const show_in_email = getBoolean(options, "show-in-email");
+  const show_on_web = getBoolean(options, "show-on-web");
+  const reply_to_mailbox_id = getNullableString(options, "reply-to-mailbox-id");
+  return {
+    ...(name !== undefined ? { name } : {}),
+    ...(photo_url !== undefined ? { photo_url } : {}),
+    ...(show_in_email !== undefined ? { show_in_email } : {}),
+    ...(show_on_web !== undefined ? { show_on_web } : {}),
+    ...(reply_to_mailbox_id !== undefined ? { reply_to_mailbox_id } : {}),
+  };
+}
+
+async function runAudienceAuthors(
+  client: ShipmailClient,
+  parsed: ParsedArgs,
+  out: Output,
+): Promise<void> {
+  const { authors } = client.audiences;
+  const subcommand = parsed.positional[2];
+  const audienceId = requirePositional(parsed.positional, 3, "audience id");
+  if (subcommand === "list") {
+    writeJson(out, await authors.list(audienceId));
+    return;
+  }
+  if (subcommand === "create") {
+    const name = getRequiredString(parsed.options, "name");
+    writeJson(out, await authors.create(audienceId, { ...authorFields(parsed.options), name }));
+    return;
+  }
+  const authorId = requirePositional(parsed.positional, 4, "author id");
+  if (subcommand === "update") {
+    const params = authorFields(parsed.options);
+    if (Object.keys(params).length === 0) {
+      throw new CliUsageError("Provide at least one field to update.");
+    }
+    writeJson(out, await authors.update(audienceId, authorId, params));
+    return;
+  }
+  if (subcommand === "delete") {
+    await authors.delete(audienceId, authorId);
+    writeJson(out, { ok: true, id: authorId });
+    return;
+  }
+  throw new CliUsageError("Unknown audiences authors command.");
+}
+
 async function runAudienceDesign(
   client: ShipmailClient,
   parsed: ParsedArgs,
@@ -4284,6 +4473,17 @@ async function runAudienceDesign(
   } else if (subcommand === "update") {
     const design = await readNewsletterDesign(getRequiredString(parsed.options, "design"));
     writeJson(out, await client.audiences.updateDesign(id, design));
+  } else if (subcommand === "preview") {
+    const designInput = getString(parsed.options, "design");
+    const layout = getEnum(parsed.options, "layout", DESIGN_PRESETS);
+    const views = previewViews(parsed.options);
+    const preview = await client.audiences.previewDesign(id, {
+      ...(designInput !== undefined ? { design: await readNewsletterDesign(designInput) } : {}),
+      ...(layout !== undefined ? { layout } : {}),
+      ...(views !== undefined ? { views } : {}),
+    });
+    const images = await savePreviewImages(preview.images, `${id}-design`, parsed.options);
+    writeJson(out, { ...preview, images });
   } else if (subcommand === "publish") {
     const design = await readNewsletterDesign(getRequiredString(parsed.options, "design"));
     writeJson(out, await client.audiences.publishDesign(id, design));
@@ -4304,6 +4504,14 @@ async function runAudiences(
   }
   if (subcommand === "design") {
     await runAudienceDesign(client, parsed, out);
+    return;
+  }
+  if (subcommand === "website") {
+    await runAudienceWebsite(client, parsed, out);
+    return;
+  }
+  if (subcommand === "authors") {
+    await runAudienceAuthors(client, parsed, out);
     return;
   }
   if (subcommand === "feed") {
@@ -4608,12 +4816,17 @@ async function runNewsletterDomains(
     return;
   }
   if (subcommand === "create") {
+    const mainDomain = getBoolean(parsed.options, "main-domain") === true;
+    const subdomain = getString(parsed.options, "subdomain");
+    if (mainDomain && subdomain !== undefined) {
+      throw new CliUsageError("Use either --subdomain or --main-domain, not both.");
+    }
     writeJson(
       out,
       await client.newsletters.domains.create({
         root_domain: getRequiredString(parsed.options, "root-domain"),
         reply_to_address: getRequiredString(parsed.options, "reply-to-address"),
-        subdomain: getString(parsed.options, "subdomain"),
+        subdomain: mainDomain ? null : subdomain,
         from_local_part: getString(parsed.options, "from-local-part"),
         reply_to_name: getString(parsed.options, "reply-to-name"),
       }),
@@ -4693,6 +4906,13 @@ async function runNewsletterSenderIdentities(
   throw new CliUsageError("Unknown newsletter-sender-identities command.");
 }
 
+const STARTING_POINT_KINDS = [
+  "designs",
+  "layouts",
+  "templates",
+  "sections",
+] as const satisfies readonly NewsletterStartingPointKind[];
+
 async function runNewsletters(
   client: ShipmailClient,
   parsed: ParsedArgs,
@@ -4732,6 +4952,38 @@ async function runNewsletters(
         requirePositional(parsed.positional, 2, "newsletter id"),
         subscriberId !== undefined || design !== undefined ? params : undefined,
       ),
+    );
+    return;
+  }
+  if (subcommand === "preview-images") {
+    const id = requirePositional(parsed.positional, 2, "newsletter id");
+    const designInput = getString(parsed.options, "design");
+    const views = previewViews(parsed.options);
+    const preview = await client.newsletters.previewImages(id, {
+      ...(designInput !== undefined ? { design: await readNewsletterDesign(designInput) } : {}),
+      ...(views !== undefined ? { views } : {}),
+    });
+    writeJson(out, {
+      ...preview,
+      images: await savePreviewImages(preview.images, id, parsed.options),
+    });
+    return;
+  }
+  if (subcommand === "starting-points") {
+    const kind = enumValue(
+      "kind",
+      requirePositional(parsed.positional, 2, "kind: designs, layouts, templates or sections"),
+      STARTING_POINT_KINDS,
+    );
+    writeJson(
+      out,
+      await client.newsletters.listStartingPoints({
+        kind,
+        id: parsed.positional[3],
+        audience_id: getString(parsed.options, "audience-id"),
+        cover: getEnum(parsed.options, "cover", ["agentic", "saas", "playful", "developer"]),
+        language: getEnum(parsed.options, "language", ["en", "fr", "es"]),
+      }),
     );
     return;
   }
@@ -5708,6 +5960,8 @@ function bookingPageOptions(options: ParsedArgs["options"]) {
   const end = getString(options, "last-bookable-date");
   const redirect = getString(options, "redirect-url");
   return {
+    zoom_cloud_recording: getBoolean(options, "zoom-cloud-recording"),
+    zoom_meeting_summary: getBoolean(options, "zoom-meeting-summary"),
     last_bookable_date: end === "none" ? null : end,
     redirect_url: redirect === "none" ? null : redirect,
   };

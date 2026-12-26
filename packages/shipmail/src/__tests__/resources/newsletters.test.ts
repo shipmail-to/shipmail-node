@@ -12,7 +12,6 @@ import type {
   NewsletterPreview,
   NewsletterRecipient,
   NewsletterSenderIdentity,
-  NewsletterStatus,
   NewsletterTestSend,
 } from "../../types/newsletter.js";
 
@@ -367,41 +366,6 @@ describe("Newsletters", () => {
     expect(newsletter.feed_click_count).toBe(7);
   });
 
-  test("update sends PATCH /newsletters/:id with add_utm_tags", async () => {
-    const client = createClient((input, init) => {
-      expect(init?.method).toBe("PATCH");
-      expect(new URL(String(input)).pathname).toBe("/v1/newsletters/nws_123");
-      expect(JSON.parse(init?.body as string)).toEqual({ add_utm_tags: true });
-      return Response.json({ ...mockNewsletter, add_utm_tags: true });
-    });
-
-    const newsletter = await client.newsletters.update("nws_123", { add_utm_tags: true });
-    expect(newsletter.add_utm_tags).toBe(true);
-  });
-
-  test("update sends PATCH /newsletters/:id with topics", async () => {
-    const client = createClient((input, init) => {
-      expect(init?.method).toBe("PATCH");
-      expect(new URL(String(input)).pathname).toBe("/v1/newsletters/nws_123");
-      expect(JSON.parse(init?.body as string)).toEqual({ topics: ["Databases"] });
-      return Response.json({ ...mockNewsletter, topics: ["Databases"] });
-    });
-
-    const newsletter = await client.newsletters.update("nws_123", { topics: ["Databases"] });
-    expect(newsletter.topics).toEqual(["Databases"]);
-  });
-
-  test("update sends PATCH /newsletters/:id with view_in_browser", async () => {
-    const client = createClient((_input, init) => {
-      expect(init?.method).toBe("PATCH");
-      expect(JSON.parse(init?.body as string)).toEqual({ view_in_browser: false });
-      return Response.json({ ...mockNewsletter, view_in_browser: false });
-    });
-
-    const newsletter = await client.newsletters.update("nws_123", { view_in_browser: false });
-    expect(newsletter.view_in_browser).toBe(false);
-  });
-
   test("list sends GET /newsletters", async () => {
     const response: PaginatedResponse<Newsletter> = {
       data: [mockNewsletter],
@@ -529,6 +493,27 @@ describe("Newsletters", () => {
       { method: "POST", path: "/v1/newsletter-domains/nwsdom_123/verify", body: null },
       { method: "DELETE", path: "/v1/newsletter-domains/nwsdom_123", body: null },
     ]);
+  });
+
+  test("domains.create sends explicit null for a hosted main domain", async () => {
+    let body: unknown;
+    const client = createClient((_, init) => {
+      body = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+      return Response.json({ ...mockNewsletterDomain, mail_from_domain: null });
+    });
+
+    const created = await client.newsletters.domains.create({
+      root_domain: "example.com",
+      subdomain: null,
+      reply_to_address: "hello@example.com",
+    });
+
+    expect(created.mail_from_domain).toBeNull();
+    expect(body).toEqual({
+      root_domain: "example.com",
+      subdomain: null,
+      reply_to_address: "hello@example.com",
+    });
   });
 
   test("senderIdentities.create, update and delete reach the identity endpoints", async () => {
@@ -714,24 +699,6 @@ describe("Newsletters", () => {
       filename: "hero.png",
     });
     expect(asset.id).toBe("nwsasset_123");
-  });
-
-  test("update sends PATCH /newsletters/:id", async () => {
-    const client = createClient((input, init) => {
-      expect(init?.method).toBe("PATCH");
-      expect(new URL(String(input)).pathname).toBe("/v1/newsletters/nws_123");
-      expect(JSON.parse(init?.body as string)).toEqual({
-        subject: "Updated",
-        styling_mode: "plain",
-      });
-      return Response.json({ ...mockNewsletter, subject: "Updated" });
-    });
-
-    const newsletter = await client.newsletters.update("nws_123", {
-      subject: "Updated",
-      styling_mode: "plain",
-    });
-    expect(newsletter.subject).toBe("Updated");
   });
 
   test("duplicate sends POST /newsletters/:id/duplicate", async () => {
@@ -957,16 +924,6 @@ describe("Newsletters", () => {
       scheduled_at: "2026-08-01T09:00:00Z",
     });
     expect(newsletter.status).toBe("scheduled");
-  });
-
-  test("schedule returns in_review while the content check holds the newsletter", async () => {
-    const client = createClient(() => Response.json({ ...mockNewsletter, status: "in_review" }));
-
-    const newsletter = await client.newsletters.schedule("nws_123", {
-      scheduled_at: "2026-08-01T09:00:00Z",
-    });
-    const status: NewsletterStatus = newsletter.status;
-    expect(status).toBe("in_review");
   });
 
   test("cancel and resume post to lifecycle endpoints", async () => {

@@ -54,6 +54,10 @@ export type BookingPageFollowUpMinutes = (typeof BOOKING_PAGE_FOLLOW_UP_MINUTES)
 
 /** The scheduling and email fields shared by the page and its create and update params. */
 type BookingPageSchedulingInput = {
+  /** Enable Zoom cloud recording for future meetings on this page. */
+  readonly zoom_cloud_recording?: boolean | undefined;
+  /** Ask Zoom AI Companion to start a meeting summary. */
+  readonly zoom_meeting_summary?: boolean | undefined;
   /** Inclusive YYYY-MM-DD in the page time zone. Null removes the fixed end date. */
   readonly last_bookable_date?: string | null | undefined;
   /** HTTPS destination after booking. Null selects the default confirmation. */
@@ -97,6 +101,8 @@ export type BookingPage = {
   readonly buffer_minutes: number;
   readonly minimum_notice_minutes: number;
   readonly max_advance_days: number;
+  readonly zoom_cloud_recording: boolean;
+  readonly zoom_meeting_summary: boolean;
   readonly last_bookable_date: string | null;
   readonly redirect_url: string | null;
   readonly conferencing_provider: ConferencingProviderId | null;
@@ -157,7 +163,12 @@ export type CreateBookingPageParams = BookingPageSchedulingInput & {
 
 export type DuplicateBookingPageParams = Pick<
   UpdateBookingPageParams,
-  "name" | "slug" | "last_bookable_date" | "redirect_url"
+  | "name"
+  | "slug"
+  | "last_bookable_date"
+  | "redirect_url"
+  | "zoom_cloud_recording"
+  | "zoom_meeting_summary"
 >;
 
 export type UpdateBookingPageParams = BookingPageSchedulingInput & {

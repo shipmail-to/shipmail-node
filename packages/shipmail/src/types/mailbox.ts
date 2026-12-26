@@ -87,7 +87,8 @@ export type MailboxAppPasswordList = {
 
 export type CreateMailboxAppPasswordParams = {
   readonly name: string;
-  readonly expires_at?: string | undefined;
+  /** Up to one year ahead. Null never expires. Without a value it lasts 90 days. */
+  readonly expires_at?: string | null | undefined;
   readonly allowed_cidrs?: readonly string[] | undefined;
 };
 
@@ -718,6 +719,8 @@ export type ListInboxThreadsParams = AttentionFilters & {
 };
 
 export type CreateInboxDraftParams = {
+  /** Sign this draft now, or pass false to suppress the automatic signature for this message. */
+  readonly add_signature?: boolean | undefined;
   readonly to: readonly EmailRecipientInput[];
   readonly cc?: readonly EmailRecipientInput[] | undefined;
   readonly bcc?: readonly EmailRecipientInput[] | undefined;
@@ -738,6 +741,8 @@ export type DraftAttachmentSelection =
 
 /** Name only what changes. text or html replaces the whole body, and files stay unless attachments is given. */
 export type UpdateInboxDraftParams = {
+  /** Sign this draft now, or pass false to suppress the automatic signature for this message. */
+  readonly add_signature?: boolean | undefined;
   readonly to?: readonly EmailRecipientInput[] | undefined;
   readonly cc?: readonly EmailRecipientInput[] | undefined;
   readonly bcc?: readonly EmailRecipientInput[] | undefined;
@@ -749,6 +754,8 @@ export type UpdateInboxDraftParams = {
 };
 
 export type CreateInboxReplyDraftParams = {
+  /** Sign this draft now, or pass false to suppress the automatic signature for this message. */
+  readonly add_signature?: boolean | undefined;
   readonly text?: string | undefined;
   readonly html?: string | undefined;
   readonly reply_mode?: "reply" | "reply_all" | undefined;
@@ -765,6 +772,8 @@ export type CreateInboxReplyDraftParams = {
  * stays.
  */
 export type UpdateInboxReplyDraftParams = {
+  /** Sign this draft now, or pass false to suppress the automatic signature for this message. */
+  readonly add_signature?: boolean | undefined;
   readonly text?: string | undefined;
   readonly html?: string | undefined;
   /** Replaces the draft's files, in this order, at most 20 and 25 MB in total. `[]` removes them all. */

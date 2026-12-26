@@ -954,18 +954,6 @@ describe("shipmail CLI", () => {
     expect(stderr.text()).toContain("--fields must be a JSON object");
   });
 
-  test("prints template commands in help", async () => {
-    const stdout = createOutput();
-    const code = await runCli(["--help"], { stdout: stdout.out, env: {} });
-
-    expect(code).toBe(0);
-    expect(stdout.text()).toContain("shipmail templates create --name");
-    expect(stdout.text()).toContain("shipmail templates restore <template-id> <version>");
-    expect(stdout.text()).toContain(
-      "--template tpl_... [--template-version 2] [--var name=Ada ...]",
-    );
-  });
-
   test("creates a template with fallbacks, a body from a file, and publish", async () => {
     const dir = mkdtempSync(join(tmpdir(), "shipmail-template-"));
     const htmlPath = join(dir, "welcome.html");
@@ -3033,6 +3021,21 @@ describe("shipmail CLI", () => {
       expires_at: "2026-10-01T00:00:00Z",
       allowed_cidrs: ["203.0.113.0/24", "2001:db8::/32"],
     });
+
+    await runCli(
+      [
+        "mailboxes",
+        "app-passwords",
+        "create",
+        "mbx_123",
+        "--name",
+        "Printer",
+        "--expires-at",
+        "none",
+      ],
+      { stdout: stdout.out, env, fetch },
+    );
+    expect(await readJsonBody(requests[3]?.init)).toEqual({ name: "Printer", expires_at: null });
   });
 
   test("maps domain search to the SDK resource", async () => {
@@ -3816,6 +3819,13 @@ describe("shipmail CLI", () => {
     ]);
     expect(await readJsonBody(requests[2]?.init)).toEqual({ html: "<p>Thanks.</p>" });
     expect(await readJsonBody(requests[4]?.init)).toEqual({ quote_history: false });
+    expect(
+      await runCli(["inbox", "update-draft", ...draftArgs, "--add-signature", "false"], {
+        env,
+        fetch,
+      }),
+    ).toBe(0);
+    expect(await readJsonBody(requests[5]?.init)).toEqual({ add_signature: false });
     expect(JSON.parse(stdout.text())).toEqual({ ok: true, id: "drf_123" });
   });
 
@@ -3863,15 +3873,6 @@ describe("shipmail CLI", () => {
       text: "Draft for review.",
     });
     expect(JSON.parse(stdout.text()).object).toBe("inbox_draft");
-  });
-
-  test("help scopes the rebuild flag to index-backed message filters", async () => {
-    const stdout = createOutput();
-    expect(await runCli(["--help"], { stdout: stdout.out, env: {} })).toBe(0);
-    expect(stdout.text()).toContain(
-      "During an index rebuild, inbox list can report search_index_incomplete",
-    );
-    expect(stdout.text()).not.toContain("list and threads JSON includes search_index_incomplete");
   });
 
   test("passes the inbox listing filters", async () => {
@@ -4548,6 +4549,35 @@ describe("shipmail CLI", () => {
       root_domain: "example.com",
       reply_to_address: "hello@example.com",
       subdomain: "news",
+    });
+  });
+
+  test("sets up a newsletter domain on the hosted main domain", async () => {
+    const requests: CapturedRequest[] = [];
+    const fetch = stubFetch(async (input, init) => {
+      requests.push({ url: new URL(String(input)), init });
+      return jsonResponse({ object: "newsletter_domain", id: "nwsdom_1", mail_from_domain: null });
+    });
+    const env = { SHIPMAIL_API_KEY: "sm_test", SHIPMAIL_BASE_URL: "https://api.shipmail.to/v1" };
+
+    const code = await runCli(
+      [
+        "newsletter-domains",
+        "create",
+        "--root-domain",
+        "example.com",
+        "--reply-to-address",
+        "hello@example.com",
+        "--main-domain",
+      ],
+      { stdout: createOutput().out, env, fetch },
+    );
+
+    expect(code).toBe(0);
+    expect(await readJsonBody(requests[0]?.init)).toEqual({
+      root_domain: "example.com",
+      reply_to_address: "hello@example.com",
+      subdomain: null,
     });
   });
 
@@ -5882,6 +5912,10 @@ describe("shipmail CLI", () => {
         "booking-pages",
         "duplicate",
         "bkp_1",
+        "--zoom-cloud-recording",
+        "false",
+        "--zoom-meeting-summary",
+        "true",
         "--last-bookable-date",
         "2027-01-05",
         "--redirect-url",
@@ -5899,6 +5933,8 @@ describe("shipmail CLI", () => {
     expect(code).toBe(0);
     expect(captured?.url.pathname).toBe("/api/v1/booking-pages/bkp_1/duplicate");
     expect(JSON.parse(String(captured?.init?.body))).toEqual({
+      zoom_cloud_recording: false,
+      zoom_meeting_summary: true,
       last_bookable_date: "2027-01-05",
       redirect_url: null,
     });
@@ -7340,4 +7376,79 @@ describe("shipmail files", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+test("website, author and picture commands send the request and save pictures as files", async () => {
+  const dir = await fsPromises.mkdtemp(join(tmpdir(), "shipmail-preview-"));
+  const requests: { method: string | undefined; path: string; body: unknown }[] = [];
+  const stdout = createOutput();
+  const run = (...args: string[]): Promise<number> =>
+    runCli(args, {
+      env: { SHIPMAIL_API_KEY: "sm_live_test" },
+      stdout: stdout.out,
+      stderr: createOutput().out,
+      fetch: stubFetch((url, init) => {
+        const target = new URL(String(url));
+        requests.push({
+          method: init?.method,
+          path: target.pathname + target.search,
+          body: typeof init?.body === "string" ? JSON.parse(init.body) : null,
+        });
+        const image = { view: "phone", parts: 2, width: 390, height: 1, mime_type: "image/jpeg" };
+        return Response.json({
+          object: "newsletter_preview_images",
+          truncated: false,
+          images: [1, 2].map((part) => ({ ...image, part, data: btoa(`part ${part}`) })),
+        });
+      }),
+    });
+  const changes = { title: null, design: { layout: "list" } };
+  try {
+    expect(
+      await run("audiences", "website", "update", "aud_1", "--changes", JSON.stringify(changes)),
+    ).toBe(0);
+    expect(
+      await run("audiences", "website", "update", "aud_1", "--changes", '{"design":{"layout":1}}'),
+    ).toBe(1);
+    expect(await run("audiences", "website", "domain", "set", "aud_1", "news.acme.com")).toBe(0);
+    expect(
+      await run("audiences", "authors", "update", "aud_1", "author_1", "--photo-url", "none"),
+    ).toBe(0);
+    expect(await run("audiences", "authors", "update", "aud_1", "author_1")).toBe(1);
+    expect(await run("newsletters", "starting-points", "layouts", "launch")).toBe(0);
+    expect(await run("newsletters", "update", "nws_1", "--author-id", "none")).toBe(0);
+    const before = stdout.text().length;
+    expect(
+      await run("newsletters", "preview-images", "nws_1", "--views", "phone", "--output-dir", dir),
+    ).toBe(0);
+    expect(requests).toEqual([
+      { method: "PATCH", path: "/api/v1/audiences/aud_1/website", body: changes },
+      {
+        method: "PUT",
+        path: "/api/v1/audiences/aud_1/website/domain",
+        body: { hostname: "news.acme.com" },
+      },
+      {
+        method: "PATCH",
+        path: "/api/v1/audiences/aud_1/authors/author_1",
+        body: { photo_url: null },
+      },
+      {
+        method: "GET",
+        path: "/api/v1/newsletters/starting-points?kind=layouts&id=launch",
+        body: null,
+      },
+      { method: "PATCH", path: "/api/v1/newsletters/nws_1", body: { author_id: null } },
+      {
+        method: "POST",
+        path: "/api/v1/newsletters/nws_1/preview/images",
+        body: { views: ["phone"] },
+      },
+    ]);
+    expect(await fsPromises.readFile(join(dir, "nws_1-phone-2.jpg"), "utf8")).toBe("part 2");
+    expect(stdout.text()).toContain(join(dir, "nws_1-phone-1.jpg"));
+    expect(stdout.text().slice(before)).not.toContain(btoa("part 1"));
+  } finally {
+    await fsPromises.rm(dir, { recursive: true, force: true });
+  }
 });

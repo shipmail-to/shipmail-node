@@ -32,6 +32,12 @@ import type {
   UpdateNewsletterSenderIdentityParams,
   UploadNewsletterAssetParams,
 } from "../types/newsletter.js";
+import type {
+  ListNewsletterStartingPointsParams,
+  ListNewsletterStartingPointsResponse,
+  NewsletterPreviewImages,
+  PreviewNewsletterImagesParams,
+} from "../types/newsletter-website.js";
 
 const METHOD_OPTION_KEYS = ["timeout", "signal", "headers", "idempotencyKey"] as const;
 
@@ -374,6 +380,39 @@ export class Newsletters extends ApiResource {
       path: `${path(id)}/preview`,
       body: legacy ? undefined : paramsOrOptions,
       methodOptions: legacy ? paramsOrOptions : options,
+    });
+  }
+
+  /** Pictures of the email as a sample subscriber receives it. */
+  previewImages(
+    id: string,
+    params?: PreviewNewsletterImagesParams,
+    options?: MethodOptions,
+  ): Promise<NewsletterPreviewImages> {
+    return this.client.request<NewsletterPreviewImages>({
+      method: "POST",
+      path: `${path(id)}/preview/images`,
+      body: params ?? {},
+      methodOptions: options,
+    });
+  }
+
+  /** Designs, layouts, saved templates and saved sections. Pass an id for the content of one. */
+  listStartingPoints(
+    params: ListNewsletterStartingPointsParams,
+    options?: MethodOptions,
+  ): Promise<ListNewsletterStartingPointsResponse> {
+    return this.client.request<ListNewsletterStartingPointsResponse>({
+      method: "GET",
+      path: "/newsletters/starting-points",
+      query: {
+        kind: params.kind,
+        id: params.id,
+        audience_id: params.audience_id,
+        cover: params.cover,
+        language: params.language,
+      },
+      methodOptions: options,
     });
   }
 

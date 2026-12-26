@@ -1016,6 +1016,7 @@ describe("Mailboxes", () => {
           expect(JSON.parse(init?.body as string)).toEqual({
             text: "Thanks for the note.",
             quote_history: true,
+            add_signature: false,
             expected_version: 7,
           });
           return Response.json({
@@ -1051,6 +1052,7 @@ describe("Mailboxes", () => {
       await client.mailboxes.createInboxReplyDraft("mbx_123", "thr_123", {
         text: "Thanks for the note.",
         quote_history: true,
+        add_signature: false,
         expected_version: 7,
       });
       await client.mailboxes.sendInboxReplyDraft("mbx_123", "thr_123", "drf_123", {
@@ -1238,12 +1240,16 @@ describe("Mailboxes", () => {
         expect(new URL(String(input)).pathname).toBe(
           "/v1/mailboxes/mbx_123/inbox/drafts/eml_draft",
         );
-        expect(JSON.parse(init?.body as string)).toEqual({ text: "Hi Jane, thanks." });
+        expect(JSON.parse(init?.body as string)).toEqual({
+          text: "Hi Jane, thanks.",
+          add_signature: false,
+        });
         return Response.json({ object: "inbox_draft", id: "eml_draft", message_id: "eml_draft_2" });
       });
 
       const draft = await client.mailboxes.updateInboxDraft("mbx_123", "eml_draft", {
         text: "Hi Jane, thanks.",
+        add_signature: false,
       });
       expect(draft.id).toBe("eml_draft");
       expect(draft.message_id).toBe("eml_draft_2");

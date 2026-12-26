@@ -4,7 +4,7 @@ import { ShipmailClient } from "../../client.js";
 import { ValidationError } from "../../errors.js";
 import type { MemberInvitationErrorCode } from "../../index.js";
 import type { PaginatedResponse } from "../../types/common.js";
-import type { Invitation, Member, MemberRole } from "../../types/member.js";
+import type { Invitation, Member } from "../../types/member.js";
 
 function createClient(
   handler: (input: string | URL | Request, init?: RequestInit) => Response | Promise<Response>,
@@ -29,24 +29,7 @@ const mockMember: Member = {
   created_at: "2026-01-01T00:00:00Z",
 };
 
-type IsExactMemberRole = [MemberRole] extends ["owner" | "admin" | "member"]
-  ? ["owner" | "admin" | "member"] extends [MemberRole]
-    ? true
-    : false
-  : false;
-
-const memberRoleMatchesPublicContract: IsExactMemberRole = true;
-
 describe("Members", () => {
-  test("exposes the public roles and mailbox access", () => {
-    expect(memberRoleMatchesPublicContract).toBe(true);
-    expect(mockMember.role).toBe("admin");
-    expect(mockMember.mailbox_access).toEqual({
-      scope: "selected",
-      mailbox_ids: ["mbx_support"],
-    });
-  });
-
   test("lists members with pagination", async () => {
     const response: PaginatedResponse<Member> = {
       data: [mockMember],

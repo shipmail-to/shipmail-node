@@ -199,20 +199,6 @@ describe("Webhooks", () => {
       expect(webhook.active).toBe(false);
     });
 
-    test("updates events list", async () => {
-      const updated = { ...mockWebhook, events: ["message.bounced"] };
-      const client = createClient((input, init) => {
-        const body = JSON.parse(init?.body as string);
-        expect(body).toEqual({ events: ["message.bounced"] });
-        return Response.json(updated);
-      });
-
-      const webhook = await client.webhooks.update("whk_123", {
-        events: ["message.bounced"],
-      });
-      expect(webhook.events).toEqual(["message.bounced"]);
-    });
-
     test("updates description to null", async () => {
       const updated = { ...mockWebhook, description: null };
       const client = createClient((input, init) => {

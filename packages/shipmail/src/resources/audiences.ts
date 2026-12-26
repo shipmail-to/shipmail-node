@@ -27,6 +27,18 @@ import type {
   PublishAudienceDesignBody,
 } from "../types/newsletter-design.js";
 import type {
+  CreateNewsletterAuthorParams,
+  ListNewsletterAuthorsResponse,
+  NewsletterAuthor,
+  NewsletterDesignPreview,
+  NewsletterWebsite,
+  NewsletterWebsitePreview,
+  PreviewAudienceDesignParams,
+  PreviewNewsletterWebsiteParams,
+  UpdateNewsletterAuthorParams,
+  UpdateNewsletterWebsiteParams,
+} from "../types/newsletter-website.js";
+import type {
   CreateSegmentParams,
   ListSegmentsResponse,
   Segment,
@@ -83,6 +95,144 @@ class AudienceFeeds extends ApiResource {
     return this.client.request<AudienceFeed>({
       method: "POST",
       path: `${feedBase(audienceId)}/revoke`,
+      methodOptions: options,
+    });
+  }
+}
+
+function websiteBase(audienceId: string): string {
+  return `/audiences/${encodeURIComponent(audienceId)}/website`;
+}
+
+class AudienceWebsites extends ApiResource {
+  get(audienceId: string, options?: MethodOptions): Promise<NewsletterWebsite> {
+    return this.client.request<NewsletterWebsite>({
+      method: "GET",
+      path: websiteBase(audienceId),
+      methodOptions: options,
+    });
+  }
+
+  /** Changes only the fields sent. Readers of a published website see the change at once. */
+  update(
+    audienceId: string,
+    params: UpdateNewsletterWebsiteParams,
+    options?: MethodOptions,
+  ): Promise<NewsletterWebsite> {
+    return this.client.request<NewsletterWebsite>({
+      method: "PATCH",
+      path: websiteBase(audienceId),
+      body: params,
+      methodOptions: options,
+    });
+  }
+
+  /** Shows a change on a page that opens for 1 hour, and saves nothing. */
+  preview(
+    audienceId: string,
+    params?: PreviewNewsletterWebsiteParams,
+    options?: MethodOptions,
+  ): Promise<NewsletterWebsitePreview> {
+    return this.client.request<NewsletterWebsitePreview>({
+      method: "POST",
+      path: `${websiteBase(audienceId)}/preview`,
+      body: params ?? {},
+      methodOptions: options,
+    });
+  }
+
+  publish(audienceId: string, options?: MethodOptions): Promise<NewsletterWebsite> {
+    return this.client.request<NewsletterWebsite>({
+      method: "POST",
+      path: `${websiteBase(audienceId)}/publish`,
+      methodOptions: options,
+    });
+  }
+
+  unpublish(audienceId: string, options?: MethodOptions): Promise<NewsletterWebsite> {
+    return this.client.request<NewsletterWebsite>({
+      method: "POST",
+      path: `${websiteBase(audienceId)}/unpublish`,
+      methodOptions: options,
+    });
+  }
+
+  /** Serves the website on your own domain. The result lists the DNS records to add. */
+  setDomain(
+    audienceId: string,
+    params: { readonly hostname: string },
+    options?: MethodOptions,
+  ): Promise<NewsletterWebsite> {
+    return this.client.request<NewsletterWebsite>({
+      method: "PUT",
+      path: `${websiteBase(audienceId)}/domain`,
+      body: params,
+      methodOptions: options,
+    });
+  }
+
+  removeDomain(audienceId: string, options?: MethodOptions): Promise<NewsletterWebsite> {
+    return this.client.request<NewsletterWebsite>({
+      method: "DELETE",
+      path: `${websiteBase(audienceId)}/domain`,
+      methodOptions: options,
+    });
+  }
+
+  /** Looks up the DNS records now. */
+  checkDomain(audienceId: string, options?: MethodOptions): Promise<NewsletterWebsite> {
+    return this.client.request<NewsletterWebsite>({
+      method: "POST",
+      path: `${websiteBase(audienceId)}/domain/check`,
+      methodOptions: options,
+    });
+  }
+}
+
+function authorsBase(audienceId: string): string {
+  return `/audiences/${encodeURIComponent(audienceId)}/authors`;
+}
+
+class AudienceAuthors extends ApiResource {
+  list(audienceId: string, options?: MethodOptions): Promise<ListNewsletterAuthorsResponse> {
+    return this.client.request<ListNewsletterAuthorsResponse>({
+      method: "GET",
+      path: authorsBase(audienceId),
+      methodOptions: options,
+    });
+  }
+
+  create(
+    audienceId: string,
+    params: CreateNewsletterAuthorParams,
+    options?: MethodOptions,
+  ): Promise<NewsletterAuthor> {
+    return this.client.request<NewsletterAuthor>({
+      method: "POST",
+      path: authorsBase(audienceId),
+      body: params,
+      methodOptions: options,
+    });
+  }
+
+  update(
+    audienceId: string,
+    authorId: string,
+    params: UpdateNewsletterAuthorParams,
+    options?: MethodOptions,
+  ): Promise<NewsletterAuthor> {
+    return this.client.request<NewsletterAuthor>({
+      method: "PATCH",
+      path: `${authorsBase(audienceId)}/${encodeURIComponent(authorId)}`,
+      body: params,
+      methodOptions: options,
+    });
+  }
+
+  delete(audienceId: string, authorId: string, options?: MethodOptions): Promise<void> {
+    return this.client.request<void>({
+      method: "DELETE",
+      path: `${authorsBase(audienceId)}/${encodeURIComponent(authorId)}`,
       methodOptions: options,
     });
   }
@@ -351,16 +501,20 @@ class Subscribers extends ApiResource {
 }
 
 export class Audiences extends ApiResource {
+  readonly authors: AudienceAuthors;
   readonly feeds: AudienceFeeds;
   readonly segments: Segments;
   readonly subscribers: Subscribers;
+  readonly website: AudienceWebsites;
   readonly welcomeSequence: WelcomeSequences;
 
   constructor(client: ShipmailClient) {
     super(client);
+    this.authors = new AudienceAuthors(client);
     this.feeds = new AudienceFeeds(client);
     this.segments = new Segments(client);
     this.subscribers = new Subscribers(client);
+    this.website = new AudienceWebsites(client);
     this.welcomeSequence = new WelcomeSequences(client);
   }
 
@@ -419,6 +573,20 @@ export class Audiences extends ApiResource {
       method: "POST",
       path: `/audiences/${encodeURIComponent(id)}/design/publish`,
       body: { expected_draft: expectedDraft } satisfies PublishAudienceDesignBody,
+      methodOptions: options,
+    });
+  }
+
+  /** Shows a design on a sample email. The design need not be saved. */
+  previewDesign(
+    id: string,
+    params?: PreviewAudienceDesignParams,
+    options?: MethodOptions,
+  ): Promise<NewsletterDesignPreview> {
+    return this.client.request<NewsletterDesignPreview>({
+      method: "POST",
+      path: `/audiences/${encodeURIComponent(id)}/design/preview`,
+      body: params ?? {},
       methodOptions: options,
     });
   }

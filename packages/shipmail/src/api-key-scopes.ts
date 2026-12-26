@@ -32,6 +32,7 @@ export const API_KEY_SCOPES = [
   "messages:read",
   "messages:review",
   "messages:write",
+  "messages:delete",
   "drafts:write",
   "drafts:compose",
   "drafts:send",
@@ -90,7 +91,9 @@ export const API_KEY_SCOPE_DESCRIPTIONS: Readonly<Record<ApiKeyScope, string>> =
     "Change organization settings: default timezone, and whether AI models are on.",
   "messages:read": "List and retrieve messages.",
   "messages:review": "Inspect and release messages held by API-agent security review.",
-  "messages:write": "Update, move, delete, and inject sandbox messages.",
+  "messages:write":
+    "Update and move messages, including to Trash, manage folders, and inject sandbox messages.",
+  "messages:delete": "Permanently delete messages already in Trash or Junk.",
   "drafts:write": "Create agent-safe reply drafts with server-derived recipients.",
   "drafts:compose": "Save new-message drafts to a mailbox's Drafts folder for review. Cannot send.",
   "drafts:send": "Send reply drafts that already exist. Cannot write new email.",
